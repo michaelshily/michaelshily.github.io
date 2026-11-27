@@ -113,16 +113,59 @@
                     <span class="w-7 h-7 rounded-xl bg-amber-100 dark:bg-amber-900/50 text-amber-600 dark:text-amber-400 flex items-center justify-center text-sm font-bold">＋</span>
                     <h2 id="entry-panel-title" data-i18n="newEntryTitle" class="font-bold text-base sm:text-lg tracking-tight">New Record Entry</h2>
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex items-center gap-1.5 sm:gap-2">
+                    <button type="button" id="toggle-batch-btn" onclick="toggleBatchMode()" class="px-2.5 py-1 rounded-xl bg-stone-100 dark:bg-stone-800 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-xs font-bold text-stone-700 dark:text-stone-200 transition flex items-center gap-1">
+                        <span>📋</span>
+                        <span id="toggle-batch-label" data-i18n="batchModeBtn">Batch Input</span>
+                    </button>
                     <button type="button" id="cancel-edit-btn" onclick="resetEntryForm()" class="hidden px-2.5 py-1 rounded-lg bg-stone-200 dark:bg-stone-800 text-xs font-semibold text-stone-700 dark:text-stone-300 hover:bg-stone-300 dark:hover:bg-stone-700 transition">
                         <span data-i18n="cancelEdit">Cancel Edit</span>
                     </button>
-                    <button type="button" onclick="openModal('settings-modal')" class="text-xs font-semibold text-stone-400 hover:text-amber-600 dark:hover:text-amber-400 transition" title="Customize fields">
+                    <button type="button" onclick="openModal('settings-modal')" class="text-xs font-semibold text-stone-400 hover:text-amber-600 dark:hover:text-amber-400 transition p-1" title="Customize fields">
                         ⚙️ <span data-i18n="customizeShort" class="hidden sm:inline">Customize</span>
                     </button>
                 </div>
             </div>
 
+            <!-- Batch Input Mode Panel (Hidden by Default) -->
+            <div id="batch-entry-panel" class="hidden space-y-3.5 animate-fade-in">
+                <div class="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-900/50 flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2">
+                        <label for="batch-base-date" data-i18n="batchBaseDateLabel" class="text-xs font-bold text-amber-950 dark:text-amber-200">Base Date:</label>
+                        <input type="date" id="batch-base-date" onchange="syncBatchRowDates(this.value)"
+                            class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-amber-300 dark:border-amber-800 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-amber-500">
+                    </div>
+                    <div class="flex items-center gap-1.5">
+                        <button type="button" onclick="addBatchRow('feed')" class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 hover:bg-amber-100 dark:hover:bg-amber-900/40 text-xs font-bold transition">+ 🍼</button>
+                        <button type="button" onclick="addBatchRow('diaper')" class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 hover:bg-sky-100 dark:hover:bg-sky-900/40 text-xs font-bold transition">+ 🧷</button>
+                        <button type="button" onclick="addBatchRow('sleep')" class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 text-xs font-bold transition">+ 😴</button>
+                        <button type="button" onclick="addBatchRow('supplement')" class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 hover:bg-purple-100 dark:hover:bg-purple-900/40 text-xs font-bold transition">+ 💊</button>
+                        <button type="button" onclick="addBatchRow('growth')" class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-xs font-bold transition">+ 🩺</button>
+                    </div>
+                </div>
+
+                <!-- Dynamic Batch Rows Container -->
+                <div id="batch-rows-list" class="space-y-2 max-h-[52vh] overflow-y-auto pr-0.5">
+                    <!-- Rendered via JS -->
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <button type="button" onclick="addBatchRow('feed')" class="px-3.5 py-2.5 rounded-xl bg-stone-100 dark:bg-stone-800 hover:bg-stone-200 dark:hover:bg-stone-700 text-xs font-bold text-stone-700 dark:text-stone-200 transition">
+                        ＋ <span data-i18n="batchAddRowBtn">Add Row</span>
+                    </button>
+                    <div class="flex items-center gap-2 flex-1 sm:flex-initial justify-end">
+                        <button type="button" onclick="clearBatchRows()" class="px-3.5 py-2.5 rounded-xl bg-stone-100 dark:bg-stone-800 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-bold text-stone-600 dark:text-stone-300 transition">
+                            <span data-i18n="batchClearBtn">Clear</span>
+                        </button>
+                        <button type="button" onclick="saveBatchRecords()" class="flex-1 sm:flex-initial sm:min-w-[180px] py-2.5 px-5 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-bold text-sm shadow-md shadow-amber-500/20 transition active:scale-[0.99]">
+                            <span id="batch-save-btn-text" data-i18n="batchSaveAllBtn">Save All Records</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Single Entry Wrapper -->
+            <div id="single-entry-wrapper">
             <!-- Category Tabs -->
             <div id="entry-category-tabs" class="grid grid-cols-5 gap-1.5 p-1 bg-stone-100 dark:bg-stone-800 rounded-2xl mb-4">
                 <button type="button" onclick="selectEntryCategory('feed')" id="tab-feed" class="entry-tab py-2 px-1 rounded-xl text-xs sm:text-sm font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1">
@@ -311,6 +354,7 @@
                     </button>
                 </div>
             </form>
+            </div>
         </section>
 
         <!-- 2. Date Navigator + Calendar Toggle -->
@@ -841,6 +885,13 @@
                 newEntryTitle: 'New Record Entry',
                 editEntryTitle: 'Edit Record',
                 cancelEdit: 'Cancel Edit',
+                batchModeBtn: 'Batch Input',
+                singleModeBtn: 'Single Entry',
+                batchBaseDateLabel: 'Default Date:',
+                batchAddRowBtn: 'Add Row',
+                batchClearBtn: 'Clear',
+                batchSaveAllBtn: 'Save All ({n})',
+                batchSavedToast: 'Saved {n} records!',
                 customizeShort: 'Customize',
                 settingsBtn: 'Settings',
                 catFeed: 'Feed',
@@ -965,6 +1016,13 @@
                 newEntryTitle: '新增寶寶紀錄',
                 editEntryTitle: '修改紀錄',
                 cancelEdit: '取消修改',
+                batchModeBtn: '批量輸入',
+                singleModeBtn: '單條輸入',
+                batchBaseDateLabel: '預設日期：',
+                batchAddRowBtn: '加多一行',
+                batchClearBtn: '清空',
+                batchSaveAllBtn: '全部儲存 ({n})',
+                batchSavedToast: '已批量儲存 {n} 條紀錄！',
                 customizeShort: '自訂選項',
                 settingsBtn: '設定',
                 catFeed: '餵奶',
@@ -1089,6 +1147,13 @@
                 newEntryTitle: '新增宝宝记录',
                 editEntryTitle: '修改记录',
                 cancelEdit: '取消修改',
+                batchModeBtn: '批量录入',
+                singleModeBtn: '单条录入',
+                batchBaseDateLabel: '默认日期：',
+                batchAddRowBtn: '添加一行',
+                batchClearBtn: '清空',
+                batchSaveAllBtn: '全部保存 ({n})',
+                batchSavedToast: '已批量保存 {n} 条记录！',
                 customizeShort: '自定义',
                 settingsBtn: '设置',
                 catFeed: '喂奶',
@@ -1232,6 +1297,8 @@
 
         let selectedDate = getTodayStr();
         let summaryPeriod = 'day'; // 'day' | 'week' | 'month'
+        let isBatchMode = false;
+        let batchRows = [];
         let isCalendarOpen = false;
         let calendarViewYear = new Date().getFullYear();
         let calendarViewMonth = new Date().getMonth(); // 0-indexed
@@ -1302,6 +1369,11 @@
             currentLang = lang;
             localStorage.setItem(STORAGE_KEY_LANG, lang);
             applyTranslations();
+            if (isBatchMode) {
+                const toggleLbl = document.getElementById('toggle-batch-label');
+                if (toggleLbl) toggleLbl.textContent = t('singleModeBtn');
+                renderBatchRows();
+            }
             renderAll();
         }
 
@@ -2383,6 +2455,252 @@
             }
 
             document.getElementById('entry-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        // --- Batch Input Mode (Fast Multi-Record Entry for Old History) ---
+        function toggleBatchMode() {
+            isBatchMode = !isBatchMode;
+            const batchPanel = document.getElementById('batch-entry-panel');
+            const singlePanel = document.getElementById('single-entry-wrapper');
+            const toggleBtn = document.getElementById('toggle-batch-btn');
+            const toggleLbl = document.getElementById('toggle-batch-label');
+            const titleEl = document.getElementById('entry-panel-title');
+
+            if (isBatchMode) {
+                singlePanel.classList.add('hidden');
+                batchPanel.classList.remove('hidden');
+                toggleBtn.classList.add('bg-amber-500', 'text-white');
+                toggleBtn.classList.remove('bg-stone-100', 'dark:bg-stone-800', 'text-stone-700', 'dark:text-stone-200');
+                toggleLbl.textContent = t('singleModeBtn');
+                titleEl.textContent = t('batchModeBtn');
+
+                const baseDateEl = document.getElementById('batch-base-date');
+                if (baseDateEl && !baseDateEl.value) {
+                    baseDateEl.value = selectedDate || getTodayStr();
+                }
+                if (batchRows.length === 0) {
+                    const d = (baseDateEl && baseDateEl.value) || selectedDate || getTodayStr();
+                    batchRows = [
+                        createBatchRowObj('feed', d, '08:00'),
+                        createBatchRowObj('diaper', d, '08:30'),
+                        createBatchRowObj('sleep', d, '09:30')
+                    ];
+                }
+                renderBatchRows();
+            } else {
+                batchPanel.classList.add('hidden');
+                singlePanel.classList.remove('hidden');
+                toggleBtn.classList.remove('bg-amber-500', 'text-white');
+                toggleBtn.classList.add('bg-stone-100', 'dark:bg-stone-800', 'text-stone-700', 'dark:text-stone-200');
+                toggleLbl.textContent = t('batchModeBtn');
+                titleEl.textContent = t('newEntryTitle');
+            }
+        }
+
+        function createBatchRowObj(category = 'feed', dateStr = null, timeStr = '12:00') {
+            ensureUiSettings();
+            const d = dateStr || (document.getElementById('batch-base-date') && document.getElementById('batch-base-date').value) || selectedDate || getTodayStr();
+            const defaultFeed = (appData.uiSettings.enabledFeedTypes && appData.uiSettings.enabledFeedTypes[0]) || 'Formula';
+            const defaultSupp = (appData.uiSettings.enabledSuppTypes && appData.uiSettings.enabledSuppTypes[0]) || 'Vitamin D3';
+            return {
+                uid: 'brow-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+                date: d,
+                time: timeStr,
+                category,
+                feedType: defaultFeed,
+                amount: category === 'feed' ? '120' : '',
+                duration: category === 'sleep' ? '60' : '',
+                diaperType: 'Wet',
+                suppName: defaultSupp,
+                suppDose: '1 drop',
+                weight: '',
+                height: '',
+                temp: '',
+                notes: ''
+            };
+        }
+
+        function addBatchRow(category = 'feed') {
+            const baseDate = (document.getElementById('batch-base-date') && document.getElementById('batch-base-date').value) || selectedDate || getTodayStr();
+            let nextTime = '12:00';
+            if (batchRows.length > 0) {
+                const last = batchRows[batchRows.length - 1];
+                const [hh, mm] = (last.time || '08:00').split(':').map(Number);
+                const nextH = (hh + 2) % 24;
+                nextTime = `${String(nextH).padStart(2, '0')}:${String(mm || 0).padStart(2, '0')}`;
+            }
+            batchRows.push(createBatchRowObj(category, baseDate, nextTime));
+            renderBatchRows();
+        }
+
+        function removeBatchRow(uid) {
+            batchRows = batchRows.filter(r => r.uid !== uid);
+            renderBatchRows();
+        }
+
+        function clearBatchRows() {
+            const baseDate = (document.getElementById('batch-base-date') && document.getElementById('batch-base-date').value) || selectedDate || getTodayStr();
+            batchRows = [createBatchRowObj('feed', baseDate, '08:00')];
+            renderBatchRows();
+        }
+
+        function syncBatchRowDates(newDate) {
+            if (!newDate) return;
+            batchRows.forEach(r => { r.date = newDate; });
+            renderBatchRows();
+        }
+
+        function updateBatchRowField(uid, field, value) {
+            const row = batchRows.find(r => r.uid === uid);
+            if (!row) return;
+            row[field] = value;
+            if (field === 'category') {
+                if (value === 'feed' && !row.amount) row.amount = '120';
+                if (value === 'sleep' && !row.duration) row.duration = '60';
+                renderBatchRows();
+            }
+        }
+
+        function renderBatchRows() {
+            const container = document.getElementById('batch-rows-list');
+            const saveBtnText = document.getElementById('batch-save-btn-text');
+            if (!container) return;
+
+            if (saveBtnText) {
+                saveBtnText.textContent = t('batchSaveAllBtn', { n: batchRows.length });
+            }
+
+            ensureUiSettings();
+            const feedOpts = appData.uiSettings.enabledFeedTypes || ALL_FEED_TYPES;
+            const suppOpts = appData.uiSettings.enabledSuppTypes || ALL_SUPP_TYPES;
+
+            container.innerHTML = batchRows.map((row, idx) => {
+                let dynamicInputs = '';
+                if (row.category === 'feed') {
+                    dynamicInputs = `
+                        <select onchange="updateBatchRowField('${row.uid}', 'feedType', this.value)"
+                            class="px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-semibold">
+                            ${feedOpts.map(ft => `<option value="${ft}" ${row.feedType === ft ? 'selected' : ''}>${escapeHtml(translateFeedType(ft))}</option>`).join('')}
+                        </select>
+                        <input type="number" min="0" max="1000" step="5" value="${escapeHtml(row.amount)}" placeholder="ml"
+                            oninput="updateBatchRowField('${row.uid}', 'amount', this.value)"
+                            class="w-20 px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
+                    `;
+                } else if (row.category === 'diaper') {
+                    dynamicInputs = `
+                        <select onchange="updateBatchRowField('${row.uid}', 'diaperType', this.value)"
+                            class="px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-semibold">
+                            <option value="Wet" ${row.diaperType === 'Wet' ? 'selected' : ''}>💧 ${escapeHtml(t('diaperWet'))}</option>
+                            <option value="Dirty" ${row.diaperType === 'Dirty' ? 'selected' : ''}>💩 ${escapeHtml(t('diaperDirty'))}</option>
+                            <option value="Both" ${row.diaperType === 'Both' ? 'selected' : ''}>💧💩 ${escapeHtml(t('diaperBoth'))}</option>
+                        </select>
+                    `;
+                } else if (row.category === 'sleep') {
+                    dynamicInputs = `
+                        <input type="number" min="1" max="1440" value="${escapeHtml(row.duration)}" placeholder="mins"
+                            oninput="updateBatchRowField('${row.uid}', 'duration', this.value)"
+                            class="w-24 px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
+                        <span class="text-[11px] font-semibold text-stone-400">min</span>
+                    `;
+                } else if (row.category === 'supplement') {
+                    dynamicInputs = `
+                        <select onchange="updateBatchRowField('${row.uid}', 'suppName', this.value)"
+                            class="px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-semibold">
+                            ${suppOpts.map(st => `<option value="${st}" ${row.suppName === st ? 'selected' : ''}>${escapeHtml(translateSuppType(st))}</option>`).join('')}
+                        </select>
+                        <input type="text" value="${escapeHtml(row.suppDose)}" placeholder="1 drop"
+                            oninput="updateBatchRowField('${row.uid}', 'suppDose', this.value)"
+                            class="w-24 px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-semibold">
+                    `;
+                } else if (row.category === 'growth') {
+                    dynamicInputs = `
+                        <input type="number" step="0.01" value="${escapeHtml(row.weight)}" placeholder="kg"
+                            oninput="updateBatchRowField('${row.uid}', 'weight', this.value)"
+                            class="w-20 px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
+                        <input type="number" step="0.1" value="${escapeHtml(row.height)}" placeholder="cm"
+                            oninput="updateBatchRowField('${row.uid}', 'height', this.value)"
+                            class="w-20 px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
+                        <input type="number" step="0.1" value="${escapeHtml(row.temp)}" placeholder="°C"
+                            oninput="updateBatchRowField('${row.uid}', 'temp', this.value)"
+                            class="w-20 px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
+                    `;
+                }
+
+                return `
+                    <div class="p-2.5 rounded-2xl bg-stone-50 dark:bg-stone-800/80 border border-stone-200/80 dark:border-stone-700/80 flex flex-wrap items-center gap-1.5">
+                        <span class="text-[11px] font-extrabold text-stone-400 w-5 text-center">${idx + 1}</span>
+                        <input type="date" value="${escapeHtml(row.date)}" onchange="updateBatchRowField('${row.uid}', 'date', this.value)"
+                            class="px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-medium">
+                        <input type="time" value="${escapeHtml(row.time)}" onchange="updateBatchRowField('${row.uid}', 'time', this.value)"
+                            class="px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
+                        <select onchange="updateBatchRowField('${row.uid}', 'category', this.value)"
+                            class="px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
+                            <option value="feed" ${row.category === 'feed' ? 'selected' : ''}>🍼 ${escapeHtml(t('catFeed'))}</option>
+                            <option value="diaper" ${row.category === 'diaper' ? 'selected' : ''}>🧷 ${escapeHtml(t('catDiaper'))}</option>
+                            <option value="sleep" ${row.category === 'sleep' ? 'selected' : ''}>😴 ${escapeHtml(t('catSleep'))}</option>
+                            <option value="supplement" ${row.category === 'supplement' ? 'selected' : ''}>💊 ${escapeHtml(t('catSupplement'))}</option>
+                            <option value="growth" ${row.category === 'growth' ? 'selected' : ''}>🩺 ${escapeHtml(t('catGrowth'))}</option>
+                        </select>
+                        ${dynamicInputs}
+                        <input type="text" value="${escapeHtml(row.notes)}" placeholder="${escapeHtml(t('notesLabel'))}"
+                            oninput="updateBatchRowField('${row.uid}', 'notes', this.value)"
+                            class="flex-1 min-w-[110px] px-2.5 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs">
+                        <button type="button" onclick="removeBatchRow('${row.uid}')" aria-label="Remove Row"
+                            class="p-1.5 rounded-lg text-stone-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition">✕</button>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function saveBatchRecords() {
+            if (!batchRows.length) return;
+            const nowBase = Date.now();
+            let lastValidDate = selectedDate;
+
+            batchRows.forEach((row, idx) => {
+                const datePart = row.date || getTodayStr();
+                const timePart = row.time || '12:00';
+                const dt = new Date(`${datePart}T${timePart}`);
+                const isoTime = isNaN(dt.getTime()) ? new Date().toISOString() : dt.toISOString();
+                lastValidDate = datePart;
+
+                const rec = {
+                    id: `batch-${nowBase}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+                    category: row.category,
+                    time: isoTime,
+                    notes: (row.notes || '').trim()
+                };
+
+                if (row.category === 'feed') {
+                    rec.feedType = row.feedType || 'Formula';
+                    rec.amount = Number(row.amount) || 0;
+                    rec.duration = 0;
+                } else if (row.category === 'diaper') {
+                    rec.diaperType = row.diaperType || 'Wet';
+                } else if (row.category === 'sleep') {
+                    rec.duration = Number(row.duration) || 60;
+                } else if (row.category === 'supplement') {
+                    rec.suppName = translateSuppType(row.suppName || 'Vitamin D3');
+                    rec.suppDose = (row.suppDose || '').trim();
+                } else if (row.category === 'growth') {
+                    const w = parseFloat(row.weight);
+                    const h = parseFloat(row.height);
+                    const temp = parseFloat(row.temp);
+                    if (!isNaN(w)) rec.weight = w;
+                    if (!isNaN(h)) rec.height = h;
+                    if (!isNaN(temp)) rec.temp = temp;
+                }
+
+                appData.records.push(rec);
+            });
+
+            const savedCount = batchRows.length;
+            selectedDate = lastValidDate;
+            saveLocalState();
+            clearBatchRows();
+            renderAll();
+            showToast(t('batchSavedToast', { n: savedCount }));
+            pushToCloudIfConfigured();
         }
 
         function deleteRecord(id) {
