@@ -1281,20 +1281,13 @@
         let appData = {
             profile: { name: 'New Baby', dob: '' },
             records: [],
+            deletedIds: [],
             activeSleepStart: null,
             uiSettings: { ...DEFAULT_UI_SETTINGS },
             settingsUpdatedAt: 0,
             lastUpdated: new Date().toISOString()
         };
-
-        let syncConfig = {
-            provider: 'local',
-            gistToken: '',
-            gistId: '',
-            fbUrl: '',
-            fbRoom: ''
-        };
-
+// ... existing code ... -->
         let selectedDate = getTodayStr();
         let summaryPeriod = 'day'; // 'day' | 'week' | 'month'
         let isBatchMode = false;
@@ -1307,6 +1300,8 @@
         let selectedDiaperType = 'Wet';
         let selectedSuppType = 'Vitamin D3';
         let pendingExcelRecords = [];
+        let autoSyncIntervalId = null;
+        let isCloudSyncing = false;
 
         // --- Initialization ---
         window.addEventListener('DOMContentLoaded', () => {
@@ -1332,119 +1327,9 @@
             selectSupplementType('Vitamin D3');
             selectEntryCategory(getFirstVisibleCategory());
             renderAll();
-            pullFromCloudIfConfigured();
+            startAutoCloudSync();
         });
-
-        // --- Translation Helper ---
-        function t(key, vars = {}) {
-            const dict = I18N[currentLang] || I18N['en'];
-            let str = dict[key] !== undefined ? dict[key] : (I18N['en'][key] || key);
-            Object.keys(vars).forEach(k => {
-                str = str.replace(`{${k}}`, vars[k]);
-            });
-            return str;
-        }
-
-        function initLanguage() {
-            const saved = localStorage.getItem(STORAGE_KEY_LANG);
-            if (saved && I18N[saved]) {
-                currentLang = saved;
-            } else {
-                const navLang = (navigator.language || '').toLowerCase();
-                if (navLang.includes('hk') || navLang.includes('tw') || navLang.includes('hant')) {
-                    currentLang = 'zh-HK';
-                } else if (navLang.startsWith('zh')) {
-                    currentLang = 'zh-CN';
-                } else {
-                    currentLang = 'en';
-                }
-            }
-            const selectEl = document.getElementById('lang-select');
-            if (selectEl) selectEl.value = currentLang;
-            applyTranslations();
-        }
-
-        function setLanguage(lang) {
-            if (!I18N[lang]) return;
-            currentLang = lang;
-            localStorage.setItem(STORAGE_KEY_LANG, lang);
-            applyTranslations();
-            if (isBatchMode) {
-                const toggleLbl = document.getElementById('toggle-batch-label');
-                if (toggleLbl) toggleLbl.textContent = t('singleModeBtn');
-                renderBatchRows();
-            }
-            renderAll();
-        }
-
-        function applyTranslations() {
-            document.documentElement.lang = currentLang;
-            document.querySelectorAll('[data-i18n]').forEach(el => {
-                const key = el.getAttribute('data-i18n');
-                if (key) el.textContent = t(key);
-            });
-            document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
-                const key = el.getAttribute('data-i18n-placeholder');
-                if (key) el.placeholder = t(key);
-            });
-            const weekdaysEl = document.getElementById('calendar-weekdays');
-            if (weekdaysEl) {
-                const days = t('weekdays');
-                if (Array.isArray(days)) {
-                    weekdaysEl.innerHTML = days.map(d => `<div>${d}</div>`).join('');
-                }
-            }
-        }
-
-        function translateFeedType(ft) {
-            const map = {
-                'Breastmilk': 'feedBreastmilk',
-                'Formula': 'feedFormula',
-                'Nurse Left': 'feedNurseL',
-                'Nurse Right': 'feedNurseR',
-                'Nurse Both': 'feedNurseBoth',
-                'Solids': 'feedSolids'
-            };
-            return map[ft] ? t(map[ft]) : ft;
-        }
-
-        function translateDiaperType(dt) {
-            const map = {
-                'Wet': 'diaperWet',
-                'Dirty': 'diaperDirty',
-                'Both': 'diaperBoth'
-            };
-            return map[dt] ? t(map[dt]) : dt;
-        }
-
-        function translateSuppType(st) {
-            const map = {
-                'Vitamin D3': 'suppVitD',
-                'Vitamin A+D': 'suppVitAD',
-                'Probiotics': 'suppProbiotics',
-                'DHA': 'suppDHA',
-                'Iron': 'suppIron',
-                'Calcium': 'suppCalcium',
-                'Other': 'suppOther'
-            };
-            return map[st] ? t(map[st]) : st;
-        }
-
-        // --- Theme ---
-        function initTheme() {
-            const saved = localStorage.getItem(STORAGE_KEY_THEME);
-            const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-            if (saved === 'dark' || (!saved && prefersDark)) {
-                document.documentElement.classList.add('dark');
-            }
-        }
-
-        function toggleDarkMode() {
-            const html = document.documentElement;
-            html.classList.toggle('dark');
-            localStorage.setItem(STORAGE_KEY_THEME, html.classList.contains('dark') ? 'dark' : 'light');
-        }
-
+// ... existing code ... -->
         // --- Storage & State ---
         function loadLocalState() {
             try {
@@ -1454,6 +1339,7 @@
                     appData = {
                         profile: parsed.profile || { name: 'New Baby', dob: '' },
                         records: Array.isArray(parsed.records) ? parsed.records : [],
+                        deletedIds: Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [],
                         activeSleepStart: parsed.activeSleepStart || null,
                         uiSettings: parsed.uiSettings || { ...DEFAULT_UI_SETTINGS },
                         settingsUpdatedAt: parsed.settingsUpdatedAt || 0,
@@ -1471,1610 +1357,38 @@
                 console.error('Failed to load local state:', e);
             }
         }
-
-        function saveLocalState() {
-            appData.lastUpdated = new Date().toISOString();
-            localStorage.setItem(STORAGE_KEY_DATA, JSON.stringify(appData));
-        }
-
-        function loadSyncConfig() {
-            try {
-                const raw = localStorage.getItem(STORAGE_KEY_SYNC);
-                if (raw) syncConfig = { ...syncConfig, ...JSON.parse(raw) };
-            } catch (e) {}
-            updateSyncStatusBadge();
-        }
-
-        // --- UI Customization Settings ---
-        function ensureUiSettings() {
-            if (!appData.uiSettings) {
-                appData.uiSettings = JSON.parse(JSON.stringify(DEFAULT_UI_SETTINGS));
-            }
-            if (typeof appData.uiSettings.showFeedType !== 'boolean') appData.uiSettings.showFeedType = true;
-            if (!Array.isArray(appData.uiSettings.enabledFeedTypes) || appData.uiSettings.enabledFeedTypes.length === 0) {
-                appData.uiSettings.enabledFeedTypes = [...ALL_FEED_TYPES];
-            }
-            if (typeof appData.uiSettings.showFeedDuration !== 'boolean') appData.uiSettings.showFeedDuration = true;
-            if (typeof appData.uiSettings.showFeedPresets !== 'boolean') appData.uiSettings.showFeedPresets = true;
-            if (typeof appData.uiSettings.showSuppType !== 'boolean') appData.uiSettings.showSuppType = true;
-            if (!Array.isArray(appData.uiSettings.enabledSuppTypes) || appData.uiSettings.enabledSuppTypes.length === 0) {
-                appData.uiSettings.enabledSuppTypes = [...ALL_SUPP_TYPES];
-            }
-            if (typeof appData.uiSettings.showSuppPresets !== 'boolean') appData.uiSettings.showSuppPresets = true;
-            if (!['ymd', 'md', 'wd', 'days'].includes(appData.uiSettings.ageFormat)) appData.uiSettings.ageFormat = 'ymd';
-            if (typeof appData.uiSettings.showQuickNotes !== 'boolean') appData.uiSettings.showQuickNotes = true;
-            if (!appData.uiSettings.enabledTabs) {
-                appData.uiSettings.enabledTabs = { feed: true, diaper: true, sleep: true, supplement: true, growth: true };
-            } else if (typeof appData.uiSettings.enabledTabs.supplement !== 'boolean') {
-                appData.uiSettings.enabledTabs.supplement = true;
-            }
-        }
-
-        function populateSettingsModal() {
-            ensureUiSettings();
-            const s = appData.uiSettings;
-            document.getElementById('cfg-show-feed-type').checked = s.showFeedType;
-            ALL_FEED_TYPES.forEach(ft => {
-                const cb = document.getElementById(`cfg-ft-${ft}`);
-                if (cb) cb.checked = s.enabledFeedTypes.includes(ft);
-            });
-            document.getElementById('cfg-show-feed-duration').checked = s.showFeedDuration;
-            document.getElementById('cfg-show-feed-presets').checked = s.showFeedPresets;
-
-            document.getElementById('cfg-show-supp-type').checked = s.showSuppType;
-            ALL_SUPP_TYPES.forEach(st => {
-                const cb = document.getElementById(`cfg-st-${st}`);
-                if (cb) cb.checked = s.enabledSuppTypes.includes(st);
-            });
-            document.getElementById('cfg-show-supp-presets').checked = s.showSuppPresets;
-
-            const ageFmtEl = document.getElementById('cfg-age-format');
-            if (ageFmtEl) ageFmtEl.value = s.ageFormat || 'ymd';
-            document.getElementById('cfg-show-quick-notes').checked = s.showQuickNotes;
-            document.getElementById('cfg-tab-feed').checked = s.enabledTabs.feed;
-            document.getElementById('cfg-tab-diaper').checked = s.enabledTabs.diaper;
-            document.getElementById('cfg-tab-sleep').checked = s.enabledTabs.sleep;
-            document.getElementById('cfg-tab-supplement').checked = s.enabledTabs.supplement;
-            document.getElementById('cfg-tab-growth').checked = s.enabledTabs.growth;
-            previewSettingsToggle();
-        }
-
-        function previewSettingsToggle() {
-            const showFeed = document.getElementById('cfg-show-feed-type').checked;
-            const feedBox = document.getElementById('cfg-feed-options-box');
-            if (feedBox) {
-                feedBox.classList.toggle('opacity-40', !showFeed);
-                feedBox.classList.toggle('pointer-events-none', !showFeed);
-            }
-            const showSupp = document.getElementById('cfg-show-supp-type').checked;
-            const suppBox = document.getElementById('cfg-supp-options-box');
-            if (suppBox) {
-                suppBox.classList.toggle('opacity-40', !showSupp);
-                suppBox.classList.toggle('pointer-events-none', !showSupp);
-            }
-        }
-
-        function saveUiSettings(closeAfter = true) {
-            const enabledFeedTypes = ALL_FEED_TYPES.filter(ft => {
-                const cb = document.getElementById(`cfg-ft-${ft}`);
-                return cb && cb.checked;
-            });
-            const enabledSuppTypes = ALL_SUPP_TYPES.filter(st => {
-                const cb = document.getElementById(`cfg-st-${st}`);
-                return cb && cb.checked;
-            });
-
-            const enabledTabs = {
-                feed: document.getElementById('cfg-tab-feed').checked,
-                diaper: document.getElementById('cfg-tab-diaper').checked,
-                sleep: document.getElementById('cfg-tab-sleep').checked,
-                supplement: document.getElementById('cfg-tab-supplement').checked,
-                growth: document.getElementById('cfg-tab-growth').checked
-            };
-            if (!enabledTabs.feed && !enabledTabs.diaper && !enabledTabs.sleep && !enabledTabs.supplement && !enabledTabs.growth) {
-                enabledTabs.feed = true;
-            }
-
-            appData.uiSettings = {
-                showFeedType: document.getElementById('cfg-show-feed-type').checked,
-                enabledFeedTypes: enabledFeedTypes.length > 0 ? enabledFeedTypes : [...ALL_FEED_TYPES],
-                showFeedDuration: document.getElementById('cfg-show-feed-duration').checked,
-                showFeedPresets: document.getElementById('cfg-show-feed-presets').checked,
-                showSuppType: document.getElementById('cfg-show-supp-type').checked,
-                enabledSuppTypes: enabledSuppTypes.length > 0 ? enabledSuppTypes : [...ALL_SUPP_TYPES],
-                showSuppPresets: document.getElementById('cfg-show-supp-presets').checked,
-                ageFormat: (document.getElementById('cfg-age-format') && document.getElementById('cfg-age-format').value) || 'ymd',
-                showQuickNotes: document.getElementById('cfg-show-quick-notes').checked,
-                enabledTabs
-            };
-            appData.settingsUpdatedAt = Date.now();
-
-            saveLocalState();
-            applyUiSettings();
-            renderHeader();
-
-            if (closeAfter) {
-                closeModal('settings-modal');
-                showToast(t('settingsSavedToast'));
-                pushToCloudIfConfigured();
-            }
-        }
-
-        function resetUiSettings() {
-            appData.uiSettings = JSON.parse(JSON.stringify(DEFAULT_UI_SETTINGS));
-            appData.settingsUpdatedAt = Date.now();
-            populateSettingsModal();
-            saveLocalState();
-            applyUiSettings();
-            showToast(t('settingsSavedToast'));
-            pushToCloudIfConfigured();
-        }
-
-        function getFirstVisibleCategory() {
-            ensureUiSettings();
-            const tabs = appData.uiSettings.enabledTabs;
-            if (tabs.feed) return 'feed';
-            if (tabs.diaper) return 'diaper';
-            if (tabs.sleep) return 'sleep';
-            if (tabs.supplement) return 'supplement';
-            if (tabs.growth) return 'growth';
-            return 'feed';
-        }
-
-        function applyUiSettings() {
-            ensureUiSettings();
-            const s = appData.uiSettings;
-
-            // Feeding Type visibility & individual options
-            const wrapFeedType = document.getElementById('wrap-feed-type');
-            if (wrapFeedType) wrapFeedType.classList.toggle('hidden', !s.showFeedType);
-
-            document.querySelectorAll('.feed-type-btn').forEach(btn => {
-                const ft = btn.getAttribute('data-feed');
-                btn.classList.toggle('hidden', !s.enabledFeedTypes.includes(ft));
-            });
-
-            if (!s.enabledFeedTypes.includes(selectedFeedType) && s.enabledFeedTypes.length > 0) {
-                selectFeedType(s.enabledFeedTypes[0]);
-            }
-
-            // Duration & +10ml / Presets
-            const wrapDur = document.getElementById('wrap-feed-duration');
-            const metricsGrid = document.getElementById('feed-metrics-grid');
-            if (wrapDur) wrapDur.classList.toggle('hidden', !s.showFeedDuration);
-            if (metricsGrid) {
-                metricsGrid.classList.toggle('grid-cols-2', s.showFeedDuration);
-                metricsGrid.classList.toggle('grid-cols-1', !s.showFeedDuration);
-            }
-
-            const wrapPresets = document.getElementById('wrap-feed-presets');
-            const btnPlus10 = document.getElementById('btn-plus-10ml');
-            if (wrapPresets) wrapPresets.classList.toggle('hidden', !s.showFeedPresets);
-            if (btnPlus10) btnPlus10.classList.toggle('hidden', !s.showFeedPresets);
-
-            // Supplement Type visibility & options
-            const wrapSuppType = document.getElementById('wrap-supp-type');
-            if (wrapSuppType) wrapSuppType.classList.toggle('hidden', !s.showSuppType);
-
-            document.querySelectorAll('.supp-type-btn').forEach(btn => {
-                const st = btn.getAttribute('data-supp');
-                btn.classList.toggle('hidden', !s.enabledSuppTypes.includes(st));
-            });
-
-            if (!s.enabledSuppTypes.includes(selectedSuppType) && s.enabledSuppTypes.length > 0) {
-                selectSupplementType(s.enabledSuppTypes[0]);
-            }
-
-            const wrapSuppPresets = document.getElementById('wrap-supp-presets');
-            if (wrapSuppPresets) wrapSuppPresets.classList.toggle('hidden', !s.showSuppPresets);
-
-            // Quick Notes
-            const wrapNotes = document.getElementById('wrap-quick-notes');
-            if (wrapNotes) wrapNotes.classList.toggle('hidden', !s.showQuickNotes);
-
-            // Category Tabs
-            const cats = ['feed', 'diaper', 'sleep', 'supplement', 'growth'];
-            let visibleCount = 0;
-            cats.forEach(c => {
-                const tabBtn = document.getElementById(`tab-${c}`);
-                const isVis = !!s.enabledTabs[c];
-                if (tabBtn) tabBtn.classList.toggle('hidden', !isVis);
-                if (isVis) visibleCount++;
-            });
-
-            const tabsContainer = document.getElementById('entry-category-tabs');
-            if (tabsContainer) {
-                tabsContainer.classList.remove('grid-cols-1', 'grid-cols-2', 'grid-cols-3', 'grid-cols-4', 'grid-cols-5');
-                tabsContainer.classList.add(`grid-cols-${Math.max(1, visibleCount)}`);
-            }
-
-            const activeCat = document.getElementById('entry-category').value;
-            if (!s.enabledTabs[activeCat]) {
-                selectEntryCategory(getFirstVisibleCategory());
-            }
-        }
-
-        // --- Date Helpers ---
-        function getTodayStr() {
-            const now = new Date();
-            return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-        }
-
-        function toLocalDateStr(isoStr) {
-            if (!isoStr) return '';
-            const d = new Date(isoStr);
-            if (isNaN(d.getTime())) return '';
-            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        }
-
-        function toDateTimeLocalInput(dateObj) {
-            const pad = n => String(n).padStart(2, '0');
-            return `${dateObj.getFullYear()}-${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())}T${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`;
-        }
-
-        function formatTime(isoStr) {
-            if (!isoStr) return '--:--';
-            const d = new Date(isoStr);
-            if (isNaN(d.getTime())) return '--:--';
-            return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        }
-
-        function shiftDate(deltaDays) {
-            const [y, m, d] = selectedDate.split('-').map(Number);
-            const dt = new Date(y, m - 1, d + deltaDays);
-            selectedDate = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-            calendarViewYear = dt.getFullYear();
-            calendarViewMonth = dt.getMonth();
-            renderAll();
-        }
-
-        function onDatePickerChange(val) {
-            if (val) {
-                selectedDate = val;
-                const [y, m] = val.split('-').map(Number);
-                calendarViewYear = y;
-                calendarViewMonth = m - 1;
-                renderAll();
-            }
-        }
-
-        function goToToday() {
-            selectedDate = getTodayStr();
-            const now = new Date();
-            calendarViewYear = now.getFullYear();
-            calendarViewMonth = now.getMonth();
-            renderAll();
-        }
-
-        // --- Calendar History Mode ---
-        function toggleCalendarView() {
-            isCalendarOpen = !isCalendarOpen;
-            const drawer = document.getElementById('calendar-drawer');
-            const btn = document.getElementById('btn-toggle-calendar');
-            if (drawer) drawer.classList.toggle('hidden', !isCalendarOpen);
-            if (btn) {
-                btn.classList.toggle('bg-amber-500', isCalendarOpen);
-                btn.classList.toggle('text-white', isCalendarOpen);
-                btn.classList.toggle('bg-stone-100', !isCalendarOpen);
-            }
-            if (isCalendarOpen) {
-                const [y, m] = selectedDate.split('-').map(Number);
-                calendarViewYear = y;
-                calendarViewMonth = m - 1;
-                renderCalendar();
-            }
-        }
-
-        function shiftCalendarMonth(delta) {
-            calendarViewMonth += delta;
-            if (calendarViewMonth > 11) {
-                calendarViewMonth = 0;
-                calendarViewYear++;
-            } else if (calendarViewMonth < 0) {
-                calendarViewMonth = 11;
-                calendarViewYear--;
-            }
-            renderCalendar();
-        }
-
-        function selectCalendarDay(dateStr) {
-            selectedDate = dateStr;
-            renderAll();
-        }
-
-        function renderCalendar() {
-            const titleEl = document.getElementById('calendar-month-title');
-            const gridEl = document.getElementById('calendar-days-grid');
-            const summaryEl = document.getElementById('calendar-month-summary');
-            if (!titleEl || !gridEl) return;
-
-            const monthDate = new Date(calendarViewYear, calendarViewMonth, 1);
-            const locale = currentLang === 'en' ? 'en-US' : currentLang;
-            titleEl.textContent = monthDate.toLocaleDateString(locale, { year: 'numeric', month: 'long' });
-
-            // Aggregate detailed metrics per day for this month
-            const prefix = `${calendarViewYear}-${String(calendarViewMonth + 1).padStart(2, '0')}-`;
-            const dayStatsMap = {};
-            let monthRecords = 0;
-            let monthFeedMl = 0;
-            let monthDiapers = 0;
-            let monthSleepMins = 0;
-
-            appData.records.forEach(r => {
-                const ds = toLocalDateStr(r.time);
-                if (ds.startsWith(prefix)) {
-                    monthRecords++;
-                    if (!dayStatsMap[ds]) {
-                        dayStatsMap[ds] = {
-                            feedMl: 0,
-                            feedCount: 0,
-                            diaperCount: 0,
-                            sleepMins: 0,
-                            suppCount: 0,
-                            weight: null,
-                            temp: null
-                        };
-                    }
-                    const s = dayStatsMap[ds];
-                    if (r.category === 'feed') {
-                        s.feedCount++;
-                        const ml = Number(r.amount) || 0;
-                        s.feedMl += ml;
-                        monthFeedMl += ml;
-                    } else if (r.category === 'diaper') {
-                        s.diaperCount++;
-                        monthDiapers++;
-                    } else if (r.category === 'sleep') {
-                        const mins = Number(r.duration) || 0;
-                        s.sleepMins += mins;
-                        monthSleepMins += mins;
-                    } else if (r.category === 'supplement') {
-                        s.suppCount++;
-                    } else if (r.category === 'growth') {
-                        if (r.weight) s.weight = r.weight;
-                        if (r.temp) s.temp = r.temp;
-                    }
-                }
-            });
-
-            if (summaryEl) {
-                const sleepHrs = (monthSleepMins / 60).toFixed(1);
-                summaryEl.textContent = `${t('recordsCount', { n: monthRecords })} · 🍼${monthFeedMl}ml · 🧷${monthDiapers} · 😴${sleepHrs}h`;
-            }
-
-            const firstWeekday = new Date(calendarViewYear, calendarViewMonth, 1).getDay();
-            const daysInMonth = new Date(calendarViewYear, calendarViewMonth + 1, 0).getDate();
-            const todayStr = getTodayStr();
-
-            let cellsHtml = '';
-            for (let i = 0; i < firstWeekday; i++) {
-                cellsHtml += `<div class="min-h-[66px] sm:min-h-[76px]"></div>`;
-            }
-
-            for (let d = 1; d <= daysInMonth; d++) {
-                const ds = `${prefix}${String(d).padStart(2, '0')}`;
-                const isSelected = ds === selectedDate;
-                const isToday = ds === todayStr;
-                const stats = dayStatsMap[ds];
-
-                let metricsHtml = '';
-                if (stats) {
-                    const lines = [];
-                    if (stats.feedCount > 0) {
-                        const feedTxt = stats.feedMl > 0 ? `${stats.feedMl}ml` : `${stats.feedCount}x`;
-                        lines.push(`<div class="truncate text-amber-700 dark:text-amber-300">🍼${feedTxt}</div>`);
-                    }
-                    if (stats.diaperCount > 0) {
-                        lines.push(`<div class="truncate text-sky-700 dark:text-sky-300">🧷${stats.diaperCount}</div>`);
-                    }
-                    if (stats.sleepMins > 0) {
-                        const hrs = (stats.sleepMins / 60).toFixed(1).replace(/\.0$/, '');
-                        lines.push(`<div class="truncate text-indigo-700 dark:text-indigo-300">😴${hrs}h</div>`);
-                    }
-                    if (stats.suppCount > 0) {
-                        lines.push(`<div class="truncate text-purple-700 dark:text-purple-300">💊${stats.suppCount}</div>`);
-                    }
-                    if (stats.weight || stats.temp) {
-                        const gVal = stats.weight ? `${stats.weight}kg` : `${stats.temp}°`;
-                        lines.push(`<div class="truncate text-emerald-700 dark:text-emerald-300">🩺${gVal}</div>`);
-                    }
-                    metricsHtml = `<div class="w-full mt-0.5 space-y-0.5 text-[9px] sm:text-[10px] leading-tight font-semibold text-left px-0.5">${lines.join('')}</div>`;
-                }
-
-                let btnStyle = 'hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-700 dark:text-stone-200 border border-stone-200/60 dark:border-stone-800 bg-stone-50/40 dark:bg-stone-900/40';
-                if (isSelected) {
-                    btnStyle = 'bg-amber-100/90 dark:bg-amber-900/40 text-amber-950 dark:text-amber-100 border-2 border-amber-500 shadow-xs';
-                } else if (isToday) {
-                    btnStyle = 'bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-400 dark:border-amber-700';
-                }
-
-                cellsHtml += `
-                    <button type="button" onclick="selectCalendarDay('${ds}')"
-                        class="min-h-[66px] sm:min-h-[76px] p-1 rounded-xl flex flex-col items-center justify-start transition ${btnStyle}">
-                        <span class="text-xs font-extrabold ${isSelected ? 'text-amber-700 dark:text-amber-300' : ''}">${d}</span>
-                        ${metricsHtml}
-                    </button>
-                `;
-            }
-
-            gridEl.innerHTML = cellsHtml;
-        }
-
-        // --- Summary Period Switcher (Day / Week / Month) ---
-        function setSummaryPeriod(period) {
-            summaryPeriod = period;
-            renderSummaryCards();
-        }
-
-        function shiftSummaryPeriod(delta) {
-            if (summaryPeriod === 'day') {
-                shiftDate(delta);
-            } else if (summaryPeriod === 'week') {
-                shiftDate(delta * 7);
-            } else if (summaryPeriod === 'month') {
-                const [y, m, d] = selectedDate.split('-').map(Number);
-                const targetMonthFirst = new Date(y, m - 1 + delta, 1);
-                const maxDays = new Date(targetMonthFirst.getFullYear(), targetMonthFirst.getMonth() + 1, 0).getDate();
-                const clampedDay = Math.min(d, maxDays);
-                const dt = new Date(targetMonthFirst.getFullYear(), targetMonthFirst.getMonth(), clampedDay);
-                selectedDate = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-                calendarViewYear = dt.getFullYear();
-                calendarViewMonth = dt.getMonth();
-                renderAll();
-            }
-        }
-
-        function getSummaryDateRange() {
-            const [y, m, d] = selectedDate.split('-').map(Number);
-            const base = new Date(y, m - 1, d);
-            const fmt = dt => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-            const shortFmt = dt => `${dt.getMonth() + 1}/${dt.getDate()}`;
-
-            if (summaryPeriod === 'week') {
-                const dayOfWeek = base.getDay(); // 0=Sun..6=Sat
-                const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
-                const start = new Date(y, m - 1, d + diffToMonday);
-                const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
-                return {
-                    startStr: fmt(start),
-                    endStr: fmt(end),
-                    label: `${shortFmt(start)} – ${shortFmt(end)}`
-                };
-            }
-
-            if (summaryPeriod === 'month') {
-                const start = new Date(y, m - 1, 1);
-                const end = new Date(y, m, 0);
-                const locale = currentLang === 'en' ? 'en-US' : currentLang;
-                return {
-                    startStr: fmt(start),
-                    endStr: fmt(end),
-                    label: start.toLocaleDateString(locale, { year: 'numeric', month: 'short' })
-                };
-            }
-
-            return {
-                startStr: selectedDate,
-                endStr: selectedDate,
-                label: selectedDate
-            };
-        }
-
-        // --- Rendering ---
-        function renderAll() {
-            renderHeader();
-            renderDateBar();
-            if (isCalendarOpen) renderCalendar();
-            renderSummaryCards();
-            renderTimeline();
-        }
-
-        function renderHeader() {
-            document.getElementById('header-baby-name').textContent = appData.profile.name || 'New Baby';
-            const ageEl = document.getElementById('header-baby-age');
-            if (appData.profile.dob) {
-                ensureUiSettings();
-                const fmt = appData.uiSettings.ageFormat || 'ymd';
-                const dob = new Date(appData.profile.dob + 'T00:00:00');
-                const now = new Date();
-                const diffDays = Math.max(0, Math.floor((now - dob) / (1000 * 60 * 60 * 24)));
-
-                // Calculate calendar years, months, and remaining days
-                let years = now.getFullYear() - dob.getFullYear();
-                let months = now.getMonth() - dob.getMonth();
-                let days = now.getDate() - dob.getDate();
-
-                if (days < 0) {
-                    months -= 1;
-                    const prevMonthDays = new Date(now.getFullYear(), now.getMonth(), 0).getDate();
-                    days += prevMonthDays;
-                }
-                if (months < 0) {
-                    years -= 1;
-                    months += 12;
-                }
-
-                const totalMonths = Math.max(0, years * 12 + months);
-                const weeks = Math.floor(diffDays / 7);
-                const remDays = diffDays % 7;
-
-                if (currentLang === 'zh-HK') {
-                    if (fmt === 'days') {
-                        ageEl.textContent = `${diffDays} 日`;
-                    } else if (fmt === 'wd') {
-                        ageEl.textContent = `${weeks} 週 ${remDays} 日 (${diffDays} 日)`;
-                    } else if (fmt === 'md') {
-                        ageEl.textContent = `${totalMonths} 個月 ${days} 日 (${diffDays} 日)`;
-                    } else {
-                        if (years >= 1) {
-                            ageEl.textContent = `${years} 歲 ${months} 個月 ${days} 日 (${diffDays} 日)`;
-                        } else if (diffDays < 7) {
-                            ageEl.textContent = `${diffDays} 日 (${diffDays} 日)`;
-                        } else {
-                            ageEl.textContent = `${weeks} 週 ${remDays} 日 (${diffDays} 日)`;
-                        }
-                    }
-                } else if (currentLang === 'zh-CN') {
-                    if (fmt === 'days') {
-                        ageEl.textContent = `${diffDays} 天`;
-                    } else if (fmt === 'wd') {
-                        ageEl.textContent = `${weeks} 周 ${remDays} 天 (${diffDays} 天)`;
-                    } else if (fmt === 'md') {
-                        ageEl.textContent = `${totalMonths} 个月 ${days} 天 (${diffDays} 天)`;
-                    } else {
-                        if (years >= 1) {
-                            ageEl.textContent = `${years} 岁 ${months} 个月 ${days} 天 (${diffDays} 天)`;
-                        } else if (diffDays < 7) {
-                            ageEl.textContent = `${diffDays} 天 (${diffDays} 天)`;
-                        } else {
-                            ageEl.textContent = `${weeks} 周 ${remDays} 天 (${diffDays} 天)`;
-                        }
-                    }
-                } else {
-                    if (fmt === 'days') {
-                        ageEl.textContent = `${diffDays} day${diffDays === 1 ? '' : 's'}`;
-                    } else if (fmt === 'wd') {
-                        ageEl.textContent = `${weeks}w ${remDays}d (${diffDays} days)`;
-                    } else if (fmt === 'md') {
-                        ageEl.textContent = `${totalMonths}m ${days}d (${diffDays} days)`;
-                    } else {
-                        if (years >= 1) {
-                            ageEl.textContent = `${years}y ${months}m ${days}d (${diffDays} days)`;
-                        } else if (diffDays < 7) {
-                            ageEl.textContent = `${diffDays} day${diffDays === 1 ? '' : 's'} (${diffDays} days)`;
-                        } else {
-                            ageEl.textContent = `${weeks}w ${remDays}d (${diffDays} days)`;
-                        }
-                    }
-                }
-            } else {
-                ageEl.textContent = t('tapToSetDob');
-            }
-        }
-
-        function renderDateBar() {
-            document.getElementById('date-picker').value = selectedDate;
-            const todayBtn = document.getElementById('btn-today');
-            if (selectedDate !== getTodayStr()) {
-                todayBtn.classList.remove('hidden');
-            } else {
-                todayBtn.classList.add('hidden');
-            }
-        }
-
-        function renderSummaryCards() {
-            ['day', 'week', 'month'].forEach(p => {
-                const btn = document.getElementById(`period-btn-${p}`);
-                if (!btn) return;
-                const active = p === summaryPeriod;
-                btn.className = active
-                    ? 'period-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-white dark:bg-stone-900 text-amber-600 dark:text-amber-400 shadow-xs transition'
-                    : 'period-btn px-3 py-1.5 rounded-lg text-xs font-bold text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200 transition';
-            });
-
-            const range = getSummaryDateRange();
-            const rangeEl = document.getElementById('summary-period-range');
-            if (rangeEl) rangeEl.textContent = range.label;
-
-            const periodRecords = appData.records.filter(r => {
-                const ds = toLocalDateStr(r.time);
-                return ds >= range.startStr && ds <= range.endStr;
-            });
-
-            // Feed
-            const feeds = periodRecords.filter(r => r.category === 'feed');
-            const totalMl = feeds.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
-            document.getElementById('stat-feed-total').textContent = `${totalMl} ml`;
-            document.getElementById('stat-feed-sub').textContent = t('feedsCount', { n: feeds.length });
-
-            // Diapers
-            const diapers = periodRecords.filter(r => r.category === 'diaper');
-            const wetCount = diapers.filter(r => r.diaperType === 'Wet' || r.diaperType === 'Both').length;
-            const dirtyCount = diapers.filter(r => r.diaperType === 'Dirty' || r.diaperType === 'Both').length;
-            document.getElementById('stat-diaper-total').textContent = `${diapers.length}`;
-            document.getElementById('stat-diaper-sub').textContent = t('wetDirtySub', { w: wetCount, d: dirtyCount });
-
-            // Sleep
-            const sleeps = periodRecords.filter(r => r.category === 'sleep');
-            const totalSleepMins = sleeps.reduce((sum, r) => sum + (Number(r.duration) || 0), 0);
-            const hrs = Math.floor(totalSleepMins / 60);
-            const mins = totalSleepMins % 60;
-            document.getElementById('stat-sleep-total').textContent = `${hrs}h ${mins}m`;
-            document.getElementById('stat-sleep-sub').textContent = t('napsCount', { n: sleeps.length });
-
-            // Supplement
-            const supps = periodRecords.filter(r => r.category === 'supplement');
-            document.getElementById('stat-supp-total').textContent = `${supps.length}`;
-            if (supps.length > 0) {
-                const latestSupp = [...supps].sort((a, b) => new Date(b.time) - new Date(a.time))[0];
-                document.getElementById('stat-supp-sub').textContent = `${translateSuppType(latestSupp.suppName || '')} (${t('dosesCount', { n: supps.length })})`;
-            } else {
-                document.getElementById('stat-supp-sub').textContent = t('noDoses');
-            }
-
-            // Growth
-            const allGrowth = [...appData.records]
-                .filter(r => r.category === 'growth' && r.weight)
-                .sort((a, b) => new Date(b.time) - new Date(a.time));
-            const latestWeightRec = allGrowth[0];
-            if (latestWeightRec) {
-                document.getElementById('stat-growth-total').textContent = `${latestWeightRec.weight} kg`;
-                document.getElementById('stat-growth-sub').textContent = `${toLocalDateStr(latestWeightRec.time)}${latestWeightRec.height ? ' · ' + latestWeightRec.height + 'cm' : ''}`;
-            } else {
-                document.getElementById('stat-growth-total').textContent = '— kg';
-                document.getElementById('stat-growth-sub').textContent = t('latestRecord');
-            }
-        }
-
-        function setFilter(filter) {
-            currentFilter = filter;
-            document.querySelectorAll('.filter-chip').forEach(btn => {
-                const active = btn.dataset.filter === filter;
-                btn.className = active
-                    ? 'filter-chip px-3 py-1.5 rounded-xl text-xs font-semibold bg-stone-800 text-white dark:bg-stone-100 dark:text-stone-900 transition shrink-0'
-                    : 'filter-chip px-3 py-1.5 rounded-xl text-xs font-semibold bg-white dark:bg-stone-900 text-stone-600 dark:text-stone-300 border border-stone-200 dark:border-stone-800 transition shrink-0';
-            });
-            renderTimeline();
-        }
-
-        function renderTimeline() {
-            const container = document.getElementById('timeline-list');
-            const items = appData.records
-                .filter(r => toLocalDateStr(r.time) === selectedDate)
-                .filter(r => currentFilter === 'all' || r.category === currentFilter)
-                .sort((a, b) => new Date(b.time) - new Date(a.time));
-
-            if (items.length === 0) {
-                container.innerHTML = `
-                    <div class="bg-white dark:bg-stone-900 rounded-3xl p-8 text-center border border-dashed border-stone-300 dark:border-stone-800">
-                        <div class="text-3xl mb-2">🌙</div>
-                        <p class="font-bold text-sm text-stone-700 dark:text-stone-200">${t('emptyTimelineTitle')}</p>
-                        <p class="text-xs text-stone-500 dark:text-stone-400 mt-1">${t('emptyTimelineSub')}</p>
-                    </div>
-                `;
-                return;
-            }
-
-            container.innerHTML = items.map(rec => {
-                const meta = getCategoryMeta(rec);
-                return `
-                    <div class="bg-white dark:bg-stone-900 rounded-2xl p-3.5 sm:p-4 border border-stone-200/70 dark:border-stone-800 shadow-xs flex items-start justify-between gap-3 animate-fade-in">
-                        <div class="flex items-start gap-3 min-w-0">
-                            <div class="w-10 h-10 rounded-2xl ${meta.bg} ${meta.text} flex items-center justify-center text-lg shrink-0 mt-0.5">
-                                ${meta.icon}
-                            </div>
-                            <div class="min-w-0">
-                                <div class="flex items-center gap-2 flex-wrap">
-                                    <span class="font-bold text-sm text-stone-800 dark:text-stone-100">${escapeHtml(meta.title)}</span>
-                                    ${meta.badge ? `<span class="px-2 py-0.5 rounded-lg text-[11px] font-bold ${meta.badgeClass}">${escapeHtml(meta.badge)}</span>` : ''}
-                                </div>
-                                <div class="text-xs font-medium text-stone-500 dark:text-stone-400 mt-0.5">
-                                    ${formatTime(rec.time)}${meta.sub ? ' · ' + escapeHtml(meta.sub) : ''}
-                                </div>
-                                ${rec.notes ? `<p class="text-xs text-stone-600 dark:text-stone-300 mt-1.5 bg-stone-50 dark:bg-stone-800/80 px-2.5 py-1.5 rounded-xl border border-stone-100 dark:border-stone-800">${escapeHtml(rec.notes)}</p>` : ''}
-                            </div>
-                        </div>
-                        <div class="flex items-center gap-1 shrink-0">
-                            <button onclick="editRecord('${rec.id}')" aria-label="Edit" class="p-2 rounded-xl text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 transition">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
-                            </button>
-                            <button onclick="deleteRecord('${rec.id}')" aria-label="Delete" class="p-2 rounded-xl text-stone-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
-                            </button>
-                        </div>
-                    </div>
-                `;
-            }).join('');
-        }
-
-        function getCategoryMeta(rec) {
-            if (rec.category === 'feed') {
-                const details = [];
-                if (rec.amount) details.push(`${rec.amount} ml`);
-                if (rec.duration) details.push(`${rec.duration} min`);
-                return {
-                    icon: '🍼',
-                    bg: 'bg-amber-100 dark:bg-amber-950',
-                    text: 'text-amber-600 dark:text-amber-400',
-                    title: translateFeedType(rec.feedType || 'Formula'),
-                    badge: details.join(' · '),
-                    badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200',
-                    sub: ''
-                };
-            }
-            if (rec.category === 'diaper') {
-                const icon = rec.diaperType === 'Dirty' ? '💩' : rec.diaperType === 'Both' ? '💧💩' : '💧';
-                return {
-                    icon,
-                    bg: 'bg-sky-100 dark:bg-sky-950',
-                    text: 'text-sky-600 dark:text-sky-400',
-                    title: translateDiaperType(rec.diaperType || 'Wet'),
-                    badge: t('catDiaper'),
-                    badgeClass: 'bg-sky-100 text-sky-800 dark:bg-sky-900/50 dark:text-sky-200',
-                    sub: ''
-                };
-            }
-            if (rec.category === 'sleep') {
-                const mins = Number(rec.duration) || 0;
-                const h = Math.floor(mins / 60);
-                const m = mins % 60;
-                const durLabel = h > 0 ? `${h}h ${m}m` : `${m}m`;
-                const sub = rec.endTime ? `${formatTime(rec.time)} → ${formatTime(rec.endTime)}` : '';
-                return {
-                    icon: '😴',
-                    bg: 'bg-indigo-100 dark:bg-indigo-950',
-                    text: 'text-indigo-600 dark:text-indigo-400',
-                    title: t('catSleep'),
-                    badge: durLabel,
-                    badgeClass: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200',
-                    sub
-                };
-            }
-            if (rec.category === 'supplement') {
-                return {
-                    icon: '💊',
-                    bg: 'bg-purple-100 dark:bg-purple-950',
-                    text: 'text-purple-600 dark:text-purple-400',
-                    title: translateSuppType(rec.suppName || 'Vitamin D3'),
-                    badge: rec.suppDose || '',
-                    badgeClass: 'bg-purple-100 text-purple-800 dark:bg-purple-900/50 dark:text-purple-200',
-                    sub: ''
-                };
-            }
-            const parts = [];
-            if (rec.weight) parts.push(`${rec.weight} kg`);
-            if (rec.height) parts.push(`${rec.height} cm`);
-            if (rec.temp) parts.push(`${rec.temp} °C`);
-            return {
-                icon: '🩺',
-                bg: 'bg-emerald-100 dark:bg-emerald-950',
-                text: 'text-emerald-600 dark:text-emerald-400',
-                title: t('catGrowth'),
-                badge: parts.join(' · ') || 'Checkup',
-                badgeClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200',
-                sub: ''
-            };
-        }
-
-        // --- Inline Entry Form Controls ---
-        function setEntryTimeNow() {
-            const nowStr = toDateTimeLocalInput(new Date());
-            document.getElementById('entry-time').value = nowStr;
-            const cat = document.getElementById('entry-category').value;
-            if (cat === 'sleep') {
-                document.getElementById('sleep-end').value = nowStr;
-                recalcSleepDuration();
-            }
-        }
-
-        function resetEntryForm() {
-            document.getElementById('entry-id').value = '';
-            document.getElementById('entry-panel-title').textContent = t('newEntryTitle');
-            document.querySelector('#save-entry-btn span').textContent = t('saveRecordBtn');
-            document.getElementById('cancel-edit-btn').classList.add('hidden');
-
-            setEntryTimeNow();
-            document.getElementById('entry-notes').value = '';
-            document.getElementById('feed-amount').value = '';
-            document.getElementById('feed-duration').value = '';
-            document.getElementById('sleep-start').value = '';
-            document.getElementById('sleep-end').value = '';
-            document.getElementById('sleep-duration').value = '';
-            document.getElementById('supp-name').value = translateSuppType(selectedSuppType);
-            document.getElementById('supp-dose').value = '';
-            document.getElementById('growth-weight').value = '';
-            document.getElementById('growth-height').value = '';
-            document.getElementById('growth-temp').value = '';
-        }
-
-        function selectEntryCategory(cat) {
-            document.getElementById('entry-category').value = cat;
-            ['feed', 'diaper', 'sleep', 'supplement', 'growth'].forEach(c => {
-                const tab = document.getElementById(`tab-${c}`);
-                const fields = document.getElementById(`fields-${c}`);
-                if (c === cat) {
-                    tab.className = 'entry-tab py-2 px-1 rounded-xl text-xs sm:text-sm font-bold bg-white dark:bg-stone-900 text-amber-600 dark:text-amber-400 shadow-xs transition flex flex-col sm:flex-row items-center justify-center gap-1';
-                    fields.classList.remove('hidden');
-                } else {
-                    tab.className = 'entry-tab py-2 px-1 rounded-xl text-xs sm:text-sm font-bold text-stone-500 dark:text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 transition flex flex-col sm:flex-row items-center justify-center gap-1';
-                    fields.classList.add('hidden');
-                }
-            });
-            document.getElementById('common-time-wrapper').classList.toggle('hidden', cat === 'sleep');
-            if (cat === 'supplement' && !document.getElementById('supp-name').value) {
-                document.getElementById('supp-name').value = translateSuppType(selectedSuppType);
-            }
-        }
-
-        function selectFeedType(type) {
-            selectedFeedType = type;
-            document.querySelectorAll('.feed-type-btn').forEach(btn => {
-                const active = btn.dataset.feed === type;
-                btn.className = active
-                    ? 'feed-type-btn py-2 px-2 rounded-xl border-2 border-amber-500 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 text-xs font-bold transition'
-                    : 'feed-type-btn py-2 px-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-800 text-stone-600 dark:text-stone-300 text-xs font-semibold transition';
-            });
-        }
-
-        function selectDiaperType(type) {
-            selectedDiaperType = type;
-            document.querySelectorAll('.diaper-type-btn').forEach(btn => {
-                const active = btn.dataset.diaper === type;
-                btn.className = active
-                    ? 'diaper-type-btn py-3 px-2 rounded-xl border-2 border-sky-500 bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 text-xs font-bold transition flex flex-col items-center gap-1'
-                    : 'diaper-type-btn py-3 px-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-800 text-stone-600 dark:text-stone-300 text-xs font-bold transition flex flex-col items-center gap-1';
-            });
-        }
-
-        function selectSupplementType(type) {
-            selectedSuppType = type;
-            document.querySelectorAll('.supp-type-btn').forEach(btn => {
-                const active = btn.dataset.supp === type;
-                btn.className = active
-                    ? 'supp-type-btn py-2 px-2 rounded-xl border-2 border-purple-500 bg-purple-50 dark:bg-purple-950/50 text-purple-800 dark:text-purple-200 text-xs font-bold transition'
-                    : 'supp-type-btn py-2 px-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-800 text-stone-600 dark:text-stone-300 text-xs font-semibold transition';
-            });
-            const nameInput = document.getElementById('supp-name');
-            if (nameInput) {
-                nameInput.value = type === 'Other' ? '' : translateSuppType(type);
-            }
-        }
-
-        function setSuppDose(val) {
-            document.getElementById('supp-dose').value = val;
-        }
-
-        function adjustAmount(delta) {
-            const el = document.getElementById('feed-amount');
-            el.value = Math.max(0, (Number(el.value) || 0) + delta);
-        }
-
-        function setAmount(val) {
-            document.getElementById('feed-amount').value = val;
-        }
-
-        function appendNoteTag(tag) {
-            const el = document.getElementById('entry-notes');
-            el.value = el.value ? `${el.value}, ${tag}` : tag;
-        }
-
-        function recalcSleepDuration() {
-            const s = document.getElementById('sleep-start').value;
-            const e = document.getElementById('sleep-end').value;
-            if (s && e) {
-                const diff = Math.round((new Date(e) - new Date(s)) / 60000);
-                if (diff > 0) document.getElementById('sleep-duration').value = diff;
-            }
-        }
-
-        // --- CRUD Records ---
-        function saveRecord(e) {
-            e.preventDefault();
-            const id = document.getElementById('entry-id').value || ('rec-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
-            const category = document.getElementById('entry-category').value;
-            const notes = document.getElementById('entry-notes').value.trim();
-
-            let record = { id, category, notes };
-
-            if (category === 'feed') {
-                record.time = new Date(document.getElementById('entry-time').value).toISOString();
-                record.feedType = selectedFeedType;
-                record.amount = Number(document.getElementById('feed-amount').value) || 0;
-                record.duration = Number(document.getElementById('feed-duration').value) || 0;
-            } else if (category === 'diaper') {
-                record.time = new Date(document.getElementById('entry-time').value).toISOString();
-                record.diaperType = selectedDiaperType;
-            } else if (category === 'sleep') {
-                const startVal = document.getElementById('sleep-start').value;
-                const endVal = document.getElementById('sleep-end').value;
-                const durVal = Number(document.getElementById('sleep-duration').value) || 0;
-                const startDate = startVal ? new Date(startVal) : new Date(Date.now() - durVal * 60000);
-                record.time = startDate.toISOString();
-                if (endVal) record.endTime = new Date(endVal).toISOString();
-                record.duration = durVal || (endVal ? Math.max(1, Math.round((new Date(endVal) - startDate) / 60000)) : 30);
-            } else if (category === 'supplement') {
-                record.time = new Date(document.getElementById('entry-time').value).toISOString();
-                record.suppName = document.getElementById('supp-name').value.trim() || translateSuppType(selectedSuppType);
-                record.suppDose = document.getElementById('supp-dose').value.trim();
-            } else if (category === 'growth') {
-                record.time = new Date(document.getElementById('entry-time').value).toISOString();
-                const w = parseFloat(document.getElementById('growth-weight').value);
-                const h = parseFloat(document.getElementById('growth-height').value);
-                const temp = parseFloat(document.getElementById('growth-temp').value);
-                if (!isNaN(w)) record.weight = w;
-                if (!isNaN(h)) record.height = h;
-                if (!isNaN(temp)) record.temp = temp;
-            }
-
-            const existingIdx = appData.records.findIndex(r => r.id === id);
-            const isUpdate = existingIdx >= 0;
-            if (isUpdate) {
-                appData.records[existingIdx] = record;
-            } else {
-                appData.records.push(record);
-            }
-
-            selectedDate = toLocalDateStr(record.time);
-            saveLocalState();
-            resetEntryForm();
-            renderAll();
-            showToast(isUpdate ? t('updatedToast') : t('savedToast'));
-            pushToCloudIfConfigured();
-        }
-
-        function editRecord(id) {
-            const rec = appData.records.find(r => r.id === id);
-            if (!rec) return;
-
-            document.getElementById('entry-id').value = rec.id;
-            document.getElementById('entry-panel-title').textContent = t('editEntryTitle');
-            document.querySelector('#save-entry-btn span').textContent = t('updateRecordBtn');
-            document.getElementById('cancel-edit-btn').classList.remove('hidden');
-
-            selectEntryCategory(rec.category);
-            document.getElementById('entry-time').value = toDateTimeLocalInput(new Date(rec.time));
-            document.getElementById('entry-notes').value = rec.notes || '';
-
-            if (rec.category === 'feed') {
-                selectFeedType(rec.feedType || 'Formula');
-                document.getElementById('feed-amount').value = rec.amount || '';
-                document.getElementById('feed-duration').value = rec.duration || '';
-            } else if (rec.category === 'diaper') {
-                selectDiaperType(rec.diaperType || 'Wet');
-            } else if (rec.category === 'sleep') {
-                document.getElementById('sleep-start').value = toDateTimeLocalInput(new Date(rec.time));
-                document.getElementById('sleep-end').value = rec.endTime ? toDateTimeLocalInput(new Date(rec.endTime)) : '';
-                document.getElementById('sleep-duration').value = rec.duration || '';
-            } else if (rec.category === 'supplement') {
-                document.getElementById('supp-name').value = rec.suppName || '';
-                document.getElementById('supp-dose').value = rec.suppDose || '';
-            } else if (rec.category === 'growth') {
-                document.getElementById('growth-weight').value = rec.weight || '';
-                document.getElementById('growth-height').value = rec.height || '';
-                document.getElementById('growth-temp').value = rec.temp || '';
-            }
-
-            document.getElementById('entry-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-
-        // --- Batch Input Mode (Fast Multi-Record Entry for Old History) ---
-        function toggleBatchMode() {
-            isBatchMode = !isBatchMode;
-            const batchPanel = document.getElementById('batch-entry-panel');
-            const singlePanel = document.getElementById('single-entry-wrapper');
-            const toggleBtn = document.getElementById('toggle-batch-btn');
-            const toggleLbl = document.getElementById('toggle-batch-label');
-            const titleEl = document.getElementById('entry-panel-title');
-
-            if (isBatchMode) {
-                singlePanel.classList.add('hidden');
-                batchPanel.classList.remove('hidden');
-                toggleBtn.classList.add('bg-amber-500', 'text-white');
-                toggleBtn.classList.remove('bg-stone-100', 'dark:bg-stone-800', 'text-stone-700', 'dark:text-stone-200');
-                toggleLbl.textContent = t('singleModeBtn');
-                titleEl.textContent = t('batchModeBtn');
-
-                const baseDateEl = document.getElementById('batch-base-date');
-                if (baseDateEl && !baseDateEl.value) {
-                    baseDateEl.value = selectedDate || getTodayStr();
-                }
-                if (batchRows.length === 0) {
-                    const d = (baseDateEl && baseDateEl.value) || selectedDate || getTodayStr();
-                    batchRows = [
-                        createBatchRowObj('feed', d, '08:00'),
-                        createBatchRowObj('diaper', d, '08:30'),
-                        createBatchRowObj('sleep', d, '09:30')
-                    ];
-                }
-                renderBatchRows();
-            } else {
-                batchPanel.classList.add('hidden');
-                singlePanel.classList.remove('hidden');
-                toggleBtn.classList.remove('bg-amber-500', 'text-white');
-                toggleBtn.classList.add('bg-stone-100', 'dark:bg-stone-800', 'text-stone-700', 'dark:text-stone-200');
-                toggleLbl.textContent = t('batchModeBtn');
-                titleEl.textContent = t('newEntryTitle');
-            }
-        }
-
-        function createBatchRowObj(category = 'feed', dateStr = null, timeStr = '12:00') {
-            ensureUiSettings();
-            const d = dateStr || (document.getElementById('batch-base-date') && document.getElementById('batch-base-date').value) || selectedDate || getTodayStr();
-            const defaultFeed = (appData.uiSettings.enabledFeedTypes && appData.uiSettings.enabledFeedTypes[0]) || 'Formula';
-            const defaultSupp = (appData.uiSettings.enabledSuppTypes && appData.uiSettings.enabledSuppTypes[0]) || 'Vitamin D3';
-            return {
-                uid: 'brow-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
-                date: d,
-                time: timeStr,
-                category,
-                feedType: defaultFeed,
-                amount: category === 'feed' ? '120' : '',
-                duration: category === 'sleep' ? '60' : '',
-                diaperType: 'Wet',
-                suppName: defaultSupp,
-                suppDose: '1 drop',
-                weight: '',
-                height: '',
-                temp: '',
-                notes: ''
-            };
-        }
-
-        function addBatchRow(category = 'feed') {
-            const baseDate = (document.getElementById('batch-base-date') && document.getElementById('batch-base-date').value) || selectedDate || getTodayStr();
-            let nextTime = '12:00';
-            if (batchRows.length > 0) {
-                const last = batchRows[batchRows.length - 1];
-                const [hh, mm] = (last.time || '08:00').split(':').map(Number);
-                const nextH = (hh + 2) % 24;
-                nextTime = `${String(nextH).padStart(2, '0')}:${String(mm || 0).padStart(2, '0')}`;
-            }
-            batchRows.push(createBatchRowObj(category, baseDate, nextTime));
-            renderBatchRows();
-        }
-
-        function removeBatchRow(uid) {
-            batchRows = batchRows.filter(r => r.uid !== uid);
-            renderBatchRows();
-        }
-
-        function clearBatchRows() {
-            const baseDate = (document.getElementById('batch-base-date') && document.getElementById('batch-base-date').value) || selectedDate || getTodayStr();
-            batchRows = [createBatchRowObj('feed', baseDate, '08:00')];
-            renderBatchRows();
-        }
-
-        function syncBatchRowDates(newDate) {
-            if (!newDate) return;
-            batchRows.forEach(r => { r.date = newDate; });
-            renderBatchRows();
-        }
-
-        function updateBatchRowField(uid, field, value) {
-            const row = batchRows.find(r => r.uid === uid);
-            if (!row) return;
-            row[field] = value;
-            if (field === 'category') {
-                if (value === 'feed' && !row.amount) row.amount = '120';
-                if (value === 'sleep' && !row.duration) row.duration = '60';
-                renderBatchRows();
-            }
-        }
-
-        function renderBatchRows() {
-            const container = document.getElementById('batch-rows-list');
-            const saveBtnText = document.getElementById('batch-save-btn-text');
-            if (!container) return;
-
-            if (saveBtnText) {
-                saveBtnText.textContent = t('batchSaveAllBtn', { n: batchRows.length });
-            }
-
-            ensureUiSettings();
-            const feedOpts = appData.uiSettings.enabledFeedTypes || ALL_FEED_TYPES;
-            const suppOpts = appData.uiSettings.enabledSuppTypes || ALL_SUPP_TYPES;
-
-            container.innerHTML = batchRows.map((row, idx) => {
-                let dynamicInputs = '';
-                if (row.category === 'feed') {
-                    dynamicInputs = `
-                        <select onchange="updateBatchRowField('${row.uid}', 'feedType', this.value)"
-                            class="px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-semibold">
-                            ${feedOpts.map(ft => `<option value="${ft}" ${row.feedType === ft ? 'selected' : ''}>${escapeHtml(translateFeedType(ft))}</option>`).join('')}
-                        </select>
-                        <input type="number" min="0" max="1000" step="5" value="${escapeHtml(row.amount)}" placeholder="ml"
-                            oninput="updateBatchRowField('${row.uid}', 'amount', this.value)"
-                            class="w-20 px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
-                    `;
-                } else if (row.category === 'diaper') {
-                    dynamicInputs = `
-                        <select onchange="updateBatchRowField('${row.uid}', 'diaperType', this.value)"
-                            class="px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-semibold">
-                            <option value="Wet" ${row.diaperType === 'Wet' ? 'selected' : ''}>💧 ${escapeHtml(t('diaperWet'))}</option>
-                            <option value="Dirty" ${row.diaperType === 'Dirty' ? 'selected' : ''}>💩 ${escapeHtml(t('diaperDirty'))}</option>
-                            <option value="Both" ${row.diaperType === 'Both' ? 'selected' : ''}>💧💩 ${escapeHtml(t('diaperBoth'))}</option>
-                        </select>
-                    `;
-                } else if (row.category === 'sleep') {
-                    dynamicInputs = `
-                        <input type="number" min="1" max="1440" value="${escapeHtml(row.duration)}" placeholder="mins"
-                            oninput="updateBatchRowField('${row.uid}', 'duration', this.value)"
-                            class="w-24 px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
-                        <span class="text-[11px] font-semibold text-stone-400">min</span>
-                    `;
-                } else if (row.category === 'supplement') {
-                    dynamicInputs = `
-                        <select onchange="updateBatchRowField('${row.uid}', 'suppName', this.value)"
-                            class="px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-semibold">
-                            ${suppOpts.map(st => `<option value="${st}" ${row.suppName === st ? 'selected' : ''}>${escapeHtml(translateSuppType(st))}</option>`).join('')}
-                        </select>
-                        <input type="text" value="${escapeHtml(row.suppDose)}" placeholder="1 drop"
-                            oninput="updateBatchRowField('${row.uid}', 'suppDose', this.value)"
-                            class="w-24 px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-semibold">
-                    `;
-                } else if (row.category === 'growth') {
-                    dynamicInputs = `
-                        <input type="number" step="0.01" value="${escapeHtml(row.weight)}" placeholder="kg"
-                            oninput="updateBatchRowField('${row.uid}', 'weight', this.value)"
-                            class="w-20 px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
-                        <input type="number" step="0.1" value="${escapeHtml(row.height)}" placeholder="cm"
-                            oninput="updateBatchRowField('${row.uid}', 'height', this.value)"
-                            class="w-20 px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
-                        <input type="number" step="0.1" value="${escapeHtml(row.temp)}" placeholder="°C"
-                            oninput="updateBatchRowField('${row.uid}', 'temp', this.value)"
-                            class="w-20 px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
-                    `;
-                }
-
-                return `
-                    <div class="p-2.5 rounded-2xl bg-stone-50 dark:bg-stone-800/80 border border-stone-200/80 dark:border-stone-700/80 flex flex-wrap items-center gap-1.5">
-                        <span class="text-[11px] font-extrabold text-stone-400 w-5 text-center">${idx + 1}</span>
-                        <input type="date" value="${escapeHtml(row.date)}" onchange="updateBatchRowField('${row.uid}', 'date', this.value)"
-                            class="px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-medium">
-                        <input type="time" value="${escapeHtml(row.time)}" onchange="updateBatchRowField('${row.uid}', 'time', this.value)"
-                            class="px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
-                        <select onchange="updateBatchRowField('${row.uid}', 'category', this.value)"
-                            class="px-2 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
-                            <option value="feed" ${row.category === 'feed' ? 'selected' : ''}>🍼 ${escapeHtml(t('catFeed'))}</option>
-                            <option value="diaper" ${row.category === 'diaper' ? 'selected' : ''}>🧷 ${escapeHtml(t('catDiaper'))}</option>
-                            <option value="sleep" ${row.category === 'sleep' ? 'selected' : ''}>😴 ${escapeHtml(t('catSleep'))}</option>
-                            <option value="supplement" ${row.category === 'supplement' ? 'selected' : ''}>💊 ${escapeHtml(t('catSupplement'))}</option>
-                            <option value="growth" ${row.category === 'growth' ? 'selected' : ''}>🩺 ${escapeHtml(t('catGrowth'))}</option>
-                        </select>
-                        ${dynamicInputs}
-                        <input type="text" value="${escapeHtml(row.notes)}" placeholder="${escapeHtml(t('notesLabel'))}"
-                            oninput="updateBatchRowField('${row.uid}', 'notes', this.value)"
-                            class="flex-1 min-w-[110px] px-2.5 py-1.5 rounded-xl bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs">
-                        <button type="button" onclick="removeBatchRow('${row.uid}')" aria-label="Remove Row"
-                            class="p-1.5 rounded-lg text-stone-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition">✕</button>
-                    </div>
-                `;
-            }).join('');
-        }
-
-        function saveBatchRecords() {
-            if (!batchRows.length) return;
-            const nowBase = Date.now();
-            let lastValidDate = selectedDate;
-
-            batchRows.forEach((row, idx) => {
-                const datePart = row.date || getTodayStr();
-                const timePart = row.time || '12:00';
-                const dt = new Date(`${datePart}T${timePart}`);
-                const isoTime = isNaN(dt.getTime()) ? new Date().toISOString() : dt.toISOString();
-                lastValidDate = datePart;
-
-                const rec = {
-                    id: `batch-${nowBase}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-                    category: row.category,
-                    time: isoTime,
-                    notes: (row.notes || '').trim()
-                };
-
-                if (row.category === 'feed') {
-                    rec.feedType = row.feedType || 'Formula';
-                    rec.amount = Number(row.amount) || 0;
-                    rec.duration = 0;
-                } else if (row.category === 'diaper') {
-                    rec.diaperType = row.diaperType || 'Wet';
-                } else if (row.category === 'sleep') {
-                    rec.duration = Number(row.duration) || 60;
-                } else if (row.category === 'supplement') {
-                    rec.suppName = translateSuppType(row.suppName || 'Vitamin D3');
-                    rec.suppDose = (row.suppDose || '').trim();
-                } else if (row.category === 'growth') {
-                    const w = parseFloat(row.weight);
-                    const h = parseFloat(row.height);
-                    const temp = parseFloat(row.temp);
-                    if (!isNaN(w)) rec.weight = w;
-                    if (!isNaN(h)) rec.height = h;
-                    if (!isNaN(temp)) rec.temp = temp;
-                }
-
-                appData.records.push(rec);
-            });
-
-            const savedCount = batchRows.length;
-            selectedDate = lastValidDate;
-            saveLocalState();
-            clearBatchRows();
-            renderAll();
-            showToast(t('batchSavedToast', { n: savedCount }));
-            pushToCloudIfConfigured();
-        }
-
+// ... existing code ... -->
         function deleteRecord(id) {
             appData.records = appData.records.filter(r => r.id !== id);
+            if (!Array.isArray(appData.deletedIds)) appData.deletedIds = [];
+            if (!appData.deletedIds.includes(id)) {
+                appData.deletedIds.push(id);
+                if (appData.deletedIds.length > 500) {
+                    appData.deletedIds = appData.deletedIds.slice(-500);
+                }
+            }
             saveLocalState();
             renderAll();
             showToast(t('deletedToast'));
             pushToCloudIfConfigured();
         }
-
-        // --- Modals & Profile ---
-        function openModal(id) {
-            if (id === 'profile-modal') {
-                document.getElementById('profile-name').value = appData.profile.name || '';
-                document.getElementById('profile-dob').value = appData.profile.dob || '';
-            } else if (id === 'sync-modal') {
-                document.getElementById('gist-token').value = syncConfig.gistToken || '';
-                document.getElementById('gist-id').value = syncConfig.gistId || '';
-                document.getElementById('fb-url').value = syncConfig.fbUrl || '';
-                document.getElementById('fb-room').value = syncConfig.fbRoom || '';
-                selectSyncProvider(syncConfig.provider || 'local');
-            } else if (id === 'settings-modal') {
-                populateSettingsModal();
-            }
-            document.getElementById(id).classList.remove('hidden');
-        }
-
-        function closeModal(id) {
-            document.getElementById(id).classList.add('hidden');
-        }
-
-        function saveBabyProfile(e) {
-            e.preventDefault();
-            appData.profile.name = document.getElementById('profile-name').value.trim() || 'New Baby';
-            appData.profile.dob = document.getElementById('profile-dob').value;
-            saveLocalState();
-            renderHeader();
-            closeModal('profile-modal');
-            showToast('Profile saved!');
-            pushToCloudIfConfigured();
-        }
-
-        // --- Excel Import & Export (SheetJS) ---
-        function downloadExcelTemplate() {
-            if (typeof XLSX === 'undefined') {
-                showToast('Excel library loading, try again.');
-                return;
-            }
-            const rows = [
-                { Time: '2026-11-27 08:30', Category: 'feed', Detail: 'Formula', Amount_ml: 120, Duration_min: 15, Weight_kg: '', Height_cm: '', Temp_C: '', Notes: 'Burped well' },
-                { Time: '2026-11-27 09:15', Category: 'diaper', Detail: 'Wet', Amount_ml: '', Duration_min: '', Weight_kg: '', Height_cm: '', Temp_C: '', Notes: '' },
-                { Time: '2026-11-27 10:00', Category: 'sleep', Detail: 'Nap', Amount_ml: '', Duration_min: 90, Weight_kg: '', Height_cm: '', Temp_C: '', Notes: '' },
-                { Time: '2026-11-27 11:00', Category: 'supplement', Detail: 'Vitamin A+D', Amount_ml: '', Duration_min: '', Weight_kg: '', Height_cm: '', Temp_C: '', Notes: '1 capsule' },
-                { Time: '2026-11-27 12:00', Category: 'growth', Detail: 'Checkup', Amount_ml: '', Duration_min: '', Weight_kg: 4.55, Height_cm: 55.2, Temp_C: 36.8, Notes: '' }
-            ];
-            const ws = XLSX.utils.json_to_sheet(rows);
-            const wb = XLSX.utils.book_new();
-            XLSX.utils.book_append_sheet(wb, ws, 'BabyRecords');
-            XLSX.writeFile(wb, 'littlesteps-template.xlsx');
-        }
-
-        function handleExcelFileSelect(event) {
-            const file = event.target.files[0];
-            if (!file) return;
-            if (typeof XLSX === 'undefined') {
-                showToast('Excel parser not loaded yet.');
-                return;
-            }
-            const reader = new FileReader();
-            reader.onload = function(e) {
-                try {
-                    const data = new Uint8Array(e.target.result);
-                    const wb = XLSX.read(data, { type: 'array', cellDates: true });
-                    const sheet = wb.Sheets[wb.SheetNames[0]];
-                    const jsonRows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
-
-                    pendingExcelRecords = parseExcelRows(jsonRows);
-                    const previewBox = document.getElementById('excel-preview-box');
-                    const summaryEl = document.getElementById('excel-preview-summary');
-                    previewBox.classList.remove('hidden');
-                    summaryEl.textContent = `✅ Ready to import ${pendingExcelRecords.length} valid record(s) from "${file.name}".`;
-                } catch (err) {
-                    console.error(err);
-                    showToast('Failed to read Excel file.');
-                }
-            };
-            reader.readAsArrayBuffer(file);
-        }
-
-        function parseExcelRows(rows) {
-            const parsed = [];
-            rows.forEach((row, idx) => {
-                const norm = {};
-                Object.keys(row).forEach(k => {
-                    norm[k.trim().toLowerCase()] = row[k];
-                });
-
-                const rawTime = norm['time'] || norm['date'] || norm['timestamp'] || norm['時間'] || norm['时间'] || norm['日期'];
-                let dt = rawTime instanceof Date ? rawTime : new Date(rawTime);
-                if (isNaN(dt.getTime())) dt = new Date();
-
-                const rawCat = String(norm['category'] || norm['type'] || norm['類別'] || norm['类别'] || 'feed').toLowerCase();
-                let category = 'feed';
-                if (rawCat.includes('diaper') || rawCat.includes('pee') || rawCat.includes('poo') || rawCat.includes('片') || rawCat.includes('尿')) {
-                    category = 'diaper';
-                } else if (rawCat.includes('sleep') || rawCat.includes('nap') || rawCat.includes('瞓') || rawCat.includes('睡')) {
-                    category = 'sleep';
-                } else if (rawCat.includes('supp') || rawCat.includes('vit') || rawCat.includes('營養') || rawCat.includes('补充') || rawCat.includes('維他命') || rawCat.includes('维生素')) {
-                    category = 'supplement';
-                } else if (rawCat.includes('growth') || rawCat.includes('weight') || rawCat.includes('temp') || rawCat.includes('成長') || rawCat.includes('成长') || rawCat.includes('體重') || rawCat.includes('体重')) {
-                    category = 'growth';
-                }
-
-                const detail = String(norm['detail'] || norm['subtype'] || norm['詳情'] || norm['详情'] || '');
-                const amount = Number(norm['amount_ml'] || norm['amount'] || norm['ml'] || norm['奶量'] || 0) || 0;
-                const duration = Number(norm['duration_min'] || norm['duration'] || norm['mins'] || norm['時長'] || norm['时长'] || norm['時間(分鐘)'] || 0) || 0;
-                const weight = parseFloat(norm['weight_kg'] || norm['weight'] || norm['體重'] || norm['体重']);
-                const height = parseFloat(norm['height_cm'] || norm['height'] || norm['身高']);
-                const temp = parseFloat(norm['temp_c'] || norm['temp'] || norm['體溫'] || norm['体温']);
-                const notes = String(norm['notes'] || norm['note'] || norm['備註'] || norm['备注'] || '').trim();
-
-                const rec = {
-                    id: 'imp-' + Date.now() + '-' + idx,
-                    category,
-                    time: dt.toISOString(),
-                    notes
-                };
-
-                if (category === 'feed') {
-                    rec.feedType = detail || 'Formula';
-                    rec.amount = amount;
-                    rec.duration = duration;
-                } else if (category === 'diaper') {
-                    rec.diaperType = detail || 'Wet';
-                } else if (category === 'sleep') {
-                    rec.duration = duration || 60;
-                } else if (category === 'supplement') {
-                    rec.suppName = detail || 'Vitamin D3';
-                    rec.suppDose = String(norm['dose'] || norm['dosage'] || norm['劑量'] || norm['剂量'] || '');
-                } else if (category === 'growth') {
-                    if (!isNaN(weight)) rec.weight = weight;
-                    if (!isNaN(height)) rec.height = height;
-                    if (!isNaN(temp)) rec.temp = temp;
-                }
-
-                parsed.push(rec);
-            });
-            return parsed;
-        }
-
-        function confirmExcelImport(mode) {
-            if (!pendingExcelRecords.length) return;
-            if (mode === 'replace') {
-                appData.records = [...pendingExcelRecords];
-            } else {
-                appData.records = [...appData.records, ...pendingExcelRecords];
-            }
-            const count = pendingExcelRecords.length;
-            pendingExcelRecords = [];
-            document.getElementById('excel-preview-box').classList.add('hidden');
-            document.getElementById('excel-file-input').value = '';
-            saveLocalState();
-            renderAll();
-            closeModal('sync-modal');
-            showToast(`Imported ${count} records!`);
-            pushToCloudIfConfigured();
-        }
-
-        function exportExcel() {
-            if (typeof XLSX === 'undefined') {
-                showToast('Excel library not ready.');
-                return;
-            }
-            const rows = appData.records.map(r => ({
-                Time: toDateTimeLocalInput(new Date(r.time)).replace('T', ' '),
-                Category: r.category,
-                Detail: r.feedType || r.diaperType || r.suppName || '',
-                Dose: r.suppDose || '',
-                Amount_ml: r.amount || '',
-                Duration_min: r.duration || '',
-                Weight_kg: r.weight || '',
-                Height_cm: r.height || '',
-                Temp_C: r.temp || '',
-                Notes: r.notes || ''
-            }));
-            const ws = XLSX.utils.json_to_sheet(rows);
-            const wb = XLSX.utils.book_new();
-            XLSX.utils.book_append_sheet(wb, ws, 'BabyRecords');
-            XLSX.writeFile(wb, `littlesteps-records-${getTodayStr()}.xlsx`);
-        }
-
-        function exportJSON() {
-            const blob = new Blob([JSON.stringify(appData, null, 2)], { type: 'application/json' });
-            triggerDownload(blob, `littlesteps-backup-${getTodayStr()}.json`);
-        }
-
-        function exportCSV() {
-            const headers = ['Time', 'Category', 'Detail', 'Dose', 'Amount_ml', 'Duration_min', 'Weight_kg', 'Height_cm', 'Temp_C', 'Notes'];
-            const lines = [headers.join(',')];
-            appData.records.forEach(r => {
-                const vals = [
-                    toDateTimeLocalInput(new Date(r.time)).replace('T', ' '),
-                    r.category,
-                    r.feedType || r.diaperType || r.suppName || '',
-                    r.suppDose || '',
-                    r.amount || '',
-                    r.duration || '',
-                    r.weight || '',
-                    r.height || '',
-                    r.temp || '',
-                    `"${String(r.notes || '').replace(/"/g, '""')}"`
-                ];
-                lines.push(vals.join(','));
-            });
-            const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-            triggerDownload(blob, `littlesteps-records-${getTodayStr()}.csv`);
-        }
-
-        function triggerDownload(blob, filename) {
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-            URL.revokeObjectURL(url);
-        }
-
-        // --- Multi-Device Cloud Sync (GitHub Gist & Firebase RTDB) ---
-        function selectSyncProvider(provider) {
-            syncConfig.provider = provider;
-            ['local', 'gist', 'firebase'].forEach(p => {
-                const tab = document.getElementById(`sync-tab-${p}`);
-                const panel = document.getElementById(`sync-panel-${p}`);
-                const active = p === provider;
-                if (tab) {
-                    tab.className = active
-                        ? 'sync-provider-tab py-2 rounded-xl text-xs font-bold bg-white dark:bg-stone-900 text-amber-600 dark:text-amber-400 shadow-xs transition'
-                        : 'sync-provider-tab py-2 rounded-xl text-xs font-bold text-stone-500 dark:text-stone-400 transition';
-                }
-                if (panel) panel.classList.toggle('hidden', !active);
-            });
-        }
-
-        function updateSyncStatusBadge() {
-            const dot = document.getElementById('sync-dot');
-            const label = document.getElementById('sync-label');
-            if (!dot || !label) return;
-            if (syncConfig.provider === 'gist' && syncConfig.gistToken && syncConfig.gistId) {
-                dot.className = 'w-2 h-2 rounded-full bg-amber-500';
-                label.textContent = 'Gist';
-            } else if (syncConfig.provider === 'firebase' && syncConfig.fbUrl && syncConfig.fbRoom) {
-                dot.className = 'w-2 h-2 rounded-full bg-orange-500';
-                label.textContent = 'Cloud';
-            } else {
-                dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
-                label.textContent = 'Local';
-            }
-        }
-
-        function getGitHubHeaders(token) {
-            const cleanToken = (token || '').trim();
-            const authPrefix = cleanToken.startsWith('github_pat_') ? 'Bearer' : 'token';
-            return {
-                'Authorization': `${authPrefix} ${cleanToken}`,
-                'Accept': 'application/vnd.github+json',
-                'Content-Type': 'application/json'
-            };
-        }
-
-        function showGistInlineStatus(msg, isError = false) {
-            const el = document.getElementById('gist-test-result');
-            if (!el) return;
-            el.classList.remove('hidden', 'bg-emerald-50', 'text-emerald-800', 'dark:bg-emerald-950/60', 'dark:text-emerald-200', 'bg-red-50', 'text-red-700', 'dark:bg-red-950/60', 'dark:text-red-200');
-            if (isError) {
-                el.classList.add('bg-red-50', 'text-red-700', 'dark:bg-red-950/60', 'dark:text-red-200');
-            } else {
-                el.classList.add('bg-emerald-50', 'text-emerald-800', 'dark:bg-emerald-950/60', 'dark:text-emerald-200');
-            }
-            el.textContent = msg;
-        }
-
-        async function testGitHubGistConnection() {
-            const token = document.getElementById('gist-token').value.trim();
-            if (!token) {
-                showGistInlineStatus('Please paste your GitHub token first.', true);
-                return;
-            }
-            showGistInlineStatus('Testing GitHub token...', false);
-            try {
-                const res = await fetch('https://api.github.com/gists?per_page=20', {
-                    headers: getGitHubHeaders(token)
-                });
-                if (!res.ok) {
-                    const errBody = await res.json().catch(() => ({}));
-                    throw new Error(errBody.message || `HTTP ${res.status}`);
-                }
-                const gists = await res.json();
-                const existing = gists.find(g => g.files && g.files['littlesteps-data.json']);
-                if (existing && !document.getElementById('gist-id').value.trim()) {
-                    document.getElementById('gist-id').value = existing.id;
-                    showGistInlineStatus(`✅ Token valid! Auto-detected existing Gist ID: ${existing.id}`);
-                } else {
-                    showGistInlineStatus(`✅ Token valid! (${gists.length} gists accessible)`);
-                }
-            } catch (err) {
-                showGistInlineStatus(`❌ Token error: ${err.message}. Make sure Gists read/write permission is enabled.`, true);
-            }
-        }
-
-        async function createNewSyncGist() {
-            const token = document.getElementById('gist-token').value.trim();
-            if (!token) {
-                showGistInlineStatus('Please paste your GitHub Personal Access Token first.', true);
-                return;
-            }
-            showGistInlineStatus('Creating private Gist...', false);
-            try {
-                const res = await fetch('https://api.github.com/gists', {
-                    method: 'POST',
-                    headers: getGitHubHeaders(token),
-                    body: JSON.stringify({
-                        description: 'LittleSteps Newborn Baby Daily Tracker Data',
-                        public: false,
-                        files: {
-                            'littlesteps-data.json': {
-                                content: JSON.stringify(appData, null, 2)
-                            }
-                        }
-                    })
-                });
-                if (!res.ok) {
-                    const errBody = await res.json().catch(() => ({}));
-                    throw new Error(errBody.message || `HTTP ${res.status}`);
-                }
-                const data = await res.json();
-                const gistInput = document.getElementById('gist-id');
-                gistInput.value = data.id;
-                gistInput.classList.add('ring-2', 'ring-emerald-500');
-                setTimeout(() => gistInput.classList.remove('ring-2', 'ring-emerald-500'), 2000);
-
-                syncConfig.provider = 'gist';
-                syncConfig.gistToken = token;
-                syncConfig.gistId = data.id;
-                localStorage.setItem(STORAGE_KEY_SYNC, JSON.stringify(syncConfig));
-                updateSyncStatusBadge();
-                showGistInlineStatus(`✅ Created & connected! Gist ID: ${data.id}`);
-                showToast('New Gist created & connected!');
-            } catch (err) {
-                showGistInlineStatus(`❌ Failed to create Gist: ${err.message}. Check token Gists write permission.`, true);
-            }
-        }
-
-        async function saveSyncConfig(provider) {
-            syncConfig.provider = provider;
-            if (provider === 'gist') {
-                syncConfig.gistToken = document.getElementById('gist-token').value.trim();
-                syncConfig.gistId = document.getElementById('gist-id').value.trim();
-            } else if (provider === 'firebase') {
-                syncConfig.fbUrl = document.getElementById('fb-url').value.trim().replace(/\/+$/, '');
-                syncConfig.fbRoom = document.getElementById('fb-room').value.trim();
-            }
-            localStorage.setItem(STORAGE_KEY_SYNC, JSON.stringify(syncConfig));
-            updateSyncStatusBadge();
-            await manualCloudSync();
-        }
-
+// ... existing code ... -->
         function mergeRemoteData(remote) {
             if (!remote || typeof remote !== 'object') return;
-            const localMap = new Map(appData.records.map(r => [r.id, r]));
+            const deletedSet = new Set([
+                ...(Array.isArray(appData.deletedIds) ? appData.deletedIds : []),
+                ...(Array.isArray(remote.deletedIds) ? remote.deletedIds : [])
+            ]);
+            appData.deletedIds = Array.from(deletedSet).slice(-500);
+
+            const localMap = new Map(
+                appData.records
+                    .filter(r => r && r.id && !deletedSet.has(r.id))
+                    .map(r => [r.id, r])
+            );
             if (Array.isArray(remote.records)) {
                 remote.records.forEach(r => {
-                    if (r && r.id && !localMap.has(r.id)) {
+                    if (r && r.id && !deletedSet.has(r.id) && !localMap.has(r.id)) {
                         localMap.set(r.id, r);
                     }
                 });
@@ -3093,39 +1407,1467 @@
             saveLocalState();
         }
 
+        function isCloudSyncEnabled() {
+            return (syncConfig.provider === 'gist' && syncConfig.gistToken && syncConfig.gistId) ||
+                   (syncConfig.provider === 'firebase' && syncConfig.fbUrl && syncConfig.fbRoom);
+        }
+
+        async function backgroundAutoSync() {
+            if (!isCloudSyncEnabled() || isCloudSyncing || document.hidden) return;
+            isCloudSyncing = true;
+            const dot = document.getElementById('sync-dot');
+            if (dot) dot.classList.add('animate-pulse');
+            try {
+                await pullFromCloudIfConfigured();
+                await pushToCloudIfConfigured();
+            } finally {
+                isCloudSyncing = false;
+                if (dot) dot.classList.remove('animate-pulse');
+            }
+        }
+
+        function startAutoCloudSync() {
+            // 1. Sync immediately on launch / page refresh
+            backgroundAutoSync();
+
+            // 2. Sync every 2 minutes in the background
+            if (autoSyncIntervalId) clearInterval(autoSyncIntervalId);
+            autoSyncIntervalId = setInterval(backgroundAutoSync, 2 * 60 * 1000);
+
+            // 3. Sync immediately when switching back to the tab/app or reconnecting online
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden) backgroundAutoSync();
+            });
+            window.addEventListener('online', backgroundAutoSync);
+        }
+
+        function saveLocalState() {
+            appData.lastUpdated = new Date().toISOString();
+            localStorage.setItem(STORAGE_KEY_DATA, JSON.stringify(appData));
+        }
+
+        // --- Language & Translations ---
+        function initLanguage() {
+            const savedLang = localStorage.getItem(STORAGE_KEY_LANG);
+            if (savedLang && I18N[savedLang]) {
+                currentLang = savedLang;
+            }
+            const select = document.getElementById('lang-select');
+            if (select) select.value = currentLang;
+            applyTranslations();
+        }
+
+        function setLanguage(lang) {
+            if (!I18N[lang]) return;
+            currentLang = lang;
+            localStorage.setItem(STORAGE_KEY_LANG, lang);
+            applyTranslations();
+            renderAll();
+        }
+
+        function t(key, vars = {}) {
+            const dict = I18N[currentLang] || I18N['en'];
+            let str = dict[key] || I18N['en'][key] || key;
+            Object.entries(vars).forEach(([k, v]) => {
+                str = str.replace(`{${k}}`, v);
+            });
+            return str;
+        }
+
+        function applyTranslations() {
+            document.querySelectorAll('[data-i18n]').forEach(el => {
+                const key = el.getAttribute('data-i18n');
+                if (key) el.textContent = t(key);
+            });
+            document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+                const key = el.getAttribute('data-i18n-placeholder');
+                if (key) el.placeholder = t(key);
+            });
+            const weekdaysEl = document.getElementById('calendar-weekdays');
+            if (weekdaysEl) {
+                const days = (I18N[currentLang] && I18N[currentLang].weekdays) || I18N['en'].weekdays;
+                weekdaysEl.innerHTML = days.map(d => `<div>${d}</div>`).join('');
+            }
+            updateBatchToggleUI();
+        }
+
+        // --- UI Settings Management ---
+        function ensureUiSettings() {
+            if (!appData.uiSettings || typeof appData.uiSettings !== 'object') {
+                appData.uiSettings = { ...DEFAULT_UI_SETTINGS };
+            }
+            const s = appData.uiSettings;
+            if (typeof s.showFeedType !== 'boolean') s.showFeedType = true;
+            if (!Array.isArray(s.enabledFeedTypes)) s.enabledFeedTypes = [...ALL_FEED_TYPES];
+            if (typeof s.showFeedDuration !== 'boolean') s.showFeedDuration = true;
+            if (typeof s.showFeedPresets !== 'boolean') s.showFeedPresets = true;
+            if (typeof s.showSuppType !== 'boolean') s.showSuppType = true;
+            if (!Array.isArray(s.enabledSuppTypes)) s.enabledSuppTypes = [...ALL_SUPP_TYPES];
+            if (typeof s.showSuppPresets !== 'boolean') s.showSuppPresets = true;
+            if (!['ymd', 'md', 'wd', 'days'].includes(s.ageFormat)) s.ageFormat = 'ymd';
+            if (typeof s.showQuickNotes !== 'boolean') s.showQuickNotes = true;
+            if (!s.enabledTabs || typeof s.enabledTabs !== 'object') {
+                s.enabledTabs = { ...DEFAULT_UI_SETTINGS.enabledTabs };
+            }
+            ['feed', 'diaper', 'sleep', 'supplement', 'growth'].forEach(cat => {
+                if (typeof s.enabledTabs[cat] !== 'boolean') s.enabledTabs[cat] = true;
+            });
+        }
+
+        function getFirstVisibleCategory() {
+            const tabs = appData.uiSettings.enabledTabs;
+            return ['feed', 'diaper', 'sleep', 'supplement', 'growth'].find(c => tabs[c]) || 'feed';
+        }
+
+        function applyUiSettings() {
+            ensureUiSettings();
+            const s = appData.uiSettings;
+
+            const wrapFeedType = document.getElementById('wrap-feed-type');
+            if (wrapFeedType) wrapFeedType.classList.toggle('hidden', !s.showFeedType);
+
+            document.querySelectorAll('.feed-type-btn').forEach(btn => {
+                const ft = btn.getAttribute('data-feed');
+                btn.classList.toggle('hidden', !s.enabledFeedTypes.includes(ft));
+            });
+            if (s.enabledFeedTypes.length > 0 && !s.enabledFeedTypes.includes(selectedFeedType)) {
+                selectFeedType(s.enabledFeedTypes[0]);
+            }
+
+            const wrapDuration = document.getElementById('wrap-feed-duration');
+            const metricsGrid = document.getElementById('feed-metrics-grid');
+            if (wrapDuration) wrapDuration.classList.toggle('hidden', !s.showFeedDuration);
+            if (metricsGrid) {
+                metricsGrid.classList.toggle('grid-cols-2', s.showFeedDuration);
+                metricsGrid.classList.toggle('grid-cols-1', !s.showFeedDuration);
+            }
+
+            const wrapPresets = document.getElementById('wrap-feed-presets');
+            const plus10Btn = document.getElementById('btn-plus-10ml');
+            if (wrapPresets) wrapPresets.classList.toggle('hidden', !s.showFeedPresets);
+            if (plus10Btn) plus10Btn.classList.toggle('hidden', !s.showFeedPresets);
+
+            const wrapSuppType = document.getElementById('wrap-supp-type');
+            if (wrapSuppType) wrapSuppType.classList.toggle('hidden', !s.showSuppType);
+
+            document.querySelectorAll('.supp-type-btn').forEach(btn => {
+                const st = btn.getAttribute('data-supp');
+                btn.classList.toggle('hidden', !s.enabledSuppTypes.includes(st));
+            });
+            if (s.enabledSuppTypes.length > 0 && !s.enabledSuppTypes.includes(selectedSuppType)) {
+                selectSupplementType(s.enabledSuppTypes[0]);
+            }
+
+            const wrapSuppPresets = document.getElementById('wrap-supp-presets');
+            if (wrapSuppPresets) wrapSuppPresets.classList.toggle('hidden', !s.showSuppPresets);
+
+            const wrapQuickNotes = document.getElementById('wrap-quick-notes');
+            if (wrapQuickNotes) wrapQuickNotes.classList.toggle('hidden', !s.showQuickNotes);
+
+            let visibleTabCount = 0;
+            ['feed', 'diaper', 'sleep', 'supplement', 'growth'].forEach(cat => {
+                const tabBtn = document.getElementById(`tab-${cat}`);
+                const isVisible = !!s.enabledTabs[cat];
+                if (tabBtn) tabBtn.classList.toggle('hidden', !isVisible);
+                if (isVisible) visibleTabCount++;
+            });
+
+            const tabsContainer = document.getElementById('entry-category-tabs');
+            if (tabsContainer) {
+                tabsContainer.className = `grid grid-cols-${Math.max(1, visibleTabCount)} gap-1.5 p-1 bg-stone-100 dark:bg-stone-800 rounded-2xl mb-4`;
+            }
+
+            const currentCat = document.getElementById('entry-category').value;
+            if (!s.enabledTabs[currentCat]) {
+                selectEntryCategory(getFirstVisibleCategory());
+            }
+        }
+
+        function populateSettingsModal() {
+            ensureUiSettings();
+            const s = appData.uiSettings;
+            document.getElementById('cfg-show-feed-type').checked = s.showFeedType;
+            ALL_FEED_TYPES.forEach(ft => {
+                const el = document.getElementById(`cfg-ft-${ft}`);
+                if (el) el.checked = s.enabledFeedTypes.includes(ft);
+            });
+            document.getElementById('cfg-show-feed-duration').checked = s.showFeedDuration;
+            document.getElementById('cfg-show-feed-presets').checked = s.showFeedPresets;
+
+            document.getElementById('cfg-show-supp-type').checked = s.showSuppType;
+            ALL_SUPP_TYPES.forEach(st => {
+                const el = document.getElementById(`cfg-st-${st}`);
+                if (el) el.checked = s.enabledSuppTypes.includes(st);
+            });
+            document.getElementById('cfg-show-supp-presets').checked = s.showSuppPresets;
+
+            document.getElementById('cfg-age-format').value = s.ageFormat || 'ymd';
+            document.getElementById('cfg-show-quick-notes').checked = s.showQuickNotes;
+
+            ['feed', 'diaper', 'sleep', 'supplement', 'growth'].forEach(cat => {
+                const el = document.getElementById(`cfg-tab-${cat}`);
+                if (el) el.checked = !!s.enabledTabs[cat];
+            });
+            previewSettingsToggle();
+        }
+
+        function previewSettingsToggle() {
+            const showFeed = document.getElementById('cfg-show-feed-type').checked;
+            const feedBox = document.getElementById('cfg-feed-options-box');
+            if (feedBox) feedBox.classList.toggle('opacity-40', !showFeed);
+
+            const showSupp = document.getElementById('cfg-show-supp-type').checked;
+            const suppBox = document.getElementById('cfg-supp-options-box');
+            if (suppBox) suppBox.classList.toggle('opacity-40', !showSupp);
+        }
+
+        function saveUiSettings(closeAfter = true) {
+            const enabledFeedTypes = ALL_FEED_TYPES.filter(ft => {
+                const el = document.getElementById(`cfg-ft-${ft}`);
+                return el && el.checked;
+            });
+            const enabledSuppTypes = ALL_SUPP_TYPES.filter(st => {
+                const el = document.getElementById(`cfg-st-${st}`);
+                return el && el.checked;
+            });
+            const enabledTabs = {
+                feed: document.getElementById('cfg-tab-feed').checked,
+                diaper: document.getElementById('cfg-tab-diaper').checked,
+                sleep: document.getElementById('cfg-tab-sleep').checked,
+                supplement: document.getElementById('cfg-tab-supplement').checked,
+                growth: document.getElementById('cfg-tab-growth').checked
+            };
+            if (!Object.values(enabledTabs).some(Boolean)) {
+                enabledTabs.feed = true;
+            }
+
+            appData.uiSettings = {
+                showFeedType: document.getElementById('cfg-show-feed-type').checked,
+                enabledFeedTypes: enabledFeedTypes.length > 0 ? enabledFeedTypes : [...ALL_FEED_TYPES],
+                showFeedDuration: document.getElementById('cfg-show-feed-duration').checked,
+                showFeedPresets: document.getElementById('cfg-show-feed-presets').checked,
+                showSuppType: document.getElementById('cfg-show-supp-type').checked,
+                enabledSuppTypes: enabledSuppTypes.length > 0 ? enabledSuppTypes : [...ALL_SUPP_TYPES],
+                showSuppPresets: document.getElementById('cfg-show-supp-presets').checked,
+                ageFormat: document.getElementById('cfg-age-format').value || 'ymd',
+                showQuickNotes: document.getElementById('cfg-show-quick-notes').checked,
+                enabledTabs
+            };
+            appData.settingsUpdatedAt = Date.now();
+            saveLocalState();
+            applyUiSettings();
+            renderHeader();
+            if (closeAfter) {
+                closeModal('settings-modal');
+                showToast(t('settingsSavedToast'));
+            }
+            pushToCloudIfConfigured();
+        }
+
+        function resetUiSettings() {
+            appData.uiSettings = JSON.parse(JSON.stringify(DEFAULT_UI_SETTINGS));
+            appData.settingsUpdatedAt = Date.now();
+            populateSettingsModal();
+            saveLocalState();
+            applyUiSettings();
+            renderHeader();
+            showToast(t('settingsSavedToast'));
+            pushToCloudIfConfigured();
+        }
+
+        // --- Theme Management ---
+        function initTheme() {
+            const saved = localStorage.getItem(STORAGE_KEY_THEME);
+            const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+            if (saved === 'dark' || (!saved && prefersDark)) {
+                document.documentElement.classList.add('dark');
+            } else {
+                document.documentElement.classList.remove('dark');
+            }
+        }
+
+        function toggleDarkMode() {
+            const isDark = document.documentElement.classList.toggle('dark');
+            localStorage.setItem(STORAGE_KEY_THEME, isDark ? 'dark' : 'light');
+        }
+
+        // --- Date & Calendar Helpers ---
+        function getTodayStr() {
+            const d = new Date();
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
+
+        function toLocalDateStr(isoStr) {
+            const d = new Date(isoStr);
+            if (isNaN(d.getTime())) return getTodayStr();
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
+
+        function toDateTimeLocalInput(dateObj) {
+            const d = dateObj instanceof Date && !isNaN(dateObj.getTime()) ? dateObj : new Date();
+            const pad = n => String(n).padStart(2, '0');
+            return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        }
+
+        function formatTime(isoStr) {
+            const d = new Date(isoStr);
+            if (isNaN(d.getTime())) return '--:--';
+            return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+        }
+
+        function shiftDate(deltaDays) {
+            const [y, m, d] = selectedDate.split('-').map(Number);
+            const dt = new Date(y, m - 1, d + deltaDays);
+            selectedDate = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+            calendarViewYear = dt.getFullYear();
+            calendarViewMonth = dt.getMonth();
+            renderAll();
+        }
+
+        function onDatePickerChange(val) {
+            if (!val) return;
+            selectedDate = val;
+            const [y, m] = val.split('-').map(Number);
+            calendarViewYear = y;
+            calendarViewMonth = m - 1;
+            renderAll();
+        }
+
+        function goToToday() {
+            selectedDate = getTodayStr();
+            const now = new Date();
+            calendarViewYear = now.getFullYear();
+            calendarViewMonth = now.getMonth();
+            renderAll();
+        }
+
+        function toggleCalendarView() {
+            isCalendarOpen = !isCalendarOpen;
+            const drawer = document.getElementById('calendar-drawer');
+            if (drawer) drawer.classList.toggle('hidden', !isCalendarOpen);
+            if (isCalendarOpen) {
+                const [y, m] = selectedDate.split('-').map(Number);
+                calendarViewYear = y;
+                calendarViewMonth = m - 1;
+                renderCalendar();
+            }
+        }
+
+        function shiftCalendarMonth(delta) {
+            calendarViewMonth += delta;
+            if (calendarViewMonth < 0) {
+                calendarViewMonth = 11;
+                calendarViewYear--;
+            } else if (calendarViewMonth > 11) {
+                calendarViewMonth = 0;
+                calendarViewYear++;
+            }
+            renderCalendar();
+        }
+
+        function selectCalendarDay(dateStr) {
+            selectedDate = dateStr;
+            renderAll();
+        }
+
+        function renderCalendar() {
+            const titleEl = document.getElementById('calendar-month-title');
+            const gridEl = document.getElementById('calendar-days-grid');
+            const sumEl = document.getElementById('calendar-month-summary');
+            if (!titleEl || !gridEl) return;
+
+            const monthDate = new Date(calendarViewYear, calendarViewMonth, 1);
+            const locale = currentLang === 'en' ? 'en-US' : currentLang;
+            titleEl.textContent = monthDate.toLocaleDateString(locale, { year: 'numeric', month: 'long' });
+
+            const firstWeekday = monthDate.getDay();
+            const daysInMonth = new Date(calendarViewYear, calendarViewMonth + 1, 0).getDate();
+            const todayStr = getTodayStr();
+
+            // Aggregate daily stats for the viewed month
+            const dayMap = {};
+            let monthFeedMl = 0;
+            let monthDiapers = 0;
+            let monthSleepMins = 0;
+            let monthRecordCount = 0;
+
+            appData.records.forEach(r => {
+                const dStr = toLocalDateStr(r.time);
+                const [ry, rm] = dStr.split('-').map(Number);
+                if (ry === calendarViewYear && rm - 1 === calendarViewMonth) {
+                    monthRecordCount++;
+                    if (!dayMap[dStr]) {
+                        dayMap[dStr] = { feedMl: 0, feedCount: 0, diapers: 0, sleepMins: 0, suppCount: 0, weight: null };
+                    }
+                    const s = dayMap[dStr];
+                    if (r.category === 'feed') {
+                        s.feedMl += Number(r.amount) || 0;
+                        s.feedCount++;
+                        monthFeedMl += Number(r.amount) || 0;
+                    } else if (r.category === 'diaper') {
+                        s.diapers++;
+                        monthDiapers++;
+                    } else if (r.category === 'sleep') {
+                        const mins = Number(r.duration) || 0;
+                        s.sleepMins += mins;
+                        monthSleepMins += mins;
+                    } else if (r.category === 'supplement') {
+                        s.suppCount++;
+                    } else if (r.category === 'growth' && r.weight) {
+                        s.weight = r.weight;
+                    }
+                }
+            });
+
+            if (sumEl) {
+                const mHours = (monthSleepMins / 60).toFixed(1);
+                sumEl.textContent = `🍼 ${monthFeedMl}ml · 🧷 ${monthDiapers} · 😴 ${mHours}h (${t('recordsCount', { n: monthRecordCount })})`;
+            }
+
+            let html = '';
+            for (let i = 0; i < firstWeekday; i++) {
+                html += `<div class="min-h-[68px] sm:min-h-[76px] rounded-xl bg-stone-50/50 dark:bg-stone-900/30"></div>`;
+            }
+
+            for (let day = 1; day <= daysInMonth; day++) {
+                const dStr = `${calendarViewYear}-${String(calendarViewMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                const isSelected = dStr === selectedDate;
+                const isToday = dStr === todayStr;
+                const s = dayMap[dStr];
+
+                let cellClass = 'min-h-[68px] sm:min-h-[76px] p-1 rounded-xl border text-left flex flex-col justify-between transition cursor-pointer ';
+                if (isSelected) {
+                    cellClass += 'bg-amber-50 dark:bg-amber-950/50 border-amber-500 ring-1 ring-amber-500 ';
+                } else if (isToday) {
+                    cellClass += 'bg-stone-100/80 dark:bg-stone-800/80 border-amber-300 dark:border-amber-700 ';
+                } else {
+                    cellClass += 'bg-white dark:bg-stone-900 border-stone-100 dark:border-stone-800 hover:border-stone-300 dark:hover:border-stone-700 ';
+                }
+
+                let metricsHtml = '';
+                if (s) {
+                    const lines = [];
+                    if (s.feedMl > 0 || s.feedCount > 0) {
+                        lines.push(`<div class="text-[9px] sm:text-[10px] leading-tight font-semibold text-amber-700 dark:text-amber-300 truncate">🍼${s.feedMl > 0 ? s.feedMl + 'ml' : s.feedCount + 'x'}</div>`);
+                    }
+                    if (s.diapers > 0) {
+                        lines.push(`<div class="text-[9px] sm:text-[10px] leading-tight font-semibold text-sky-700 dark:text-sky-300 truncate">🧷${s.diapers}</div>`);
+                    }
+                    if (s.sleepMins > 0) {
+                        lines.push(`<div class="text-[9px] sm:text-[10px] leading-tight font-semibold text-indigo-700 dark:text-indigo-300 truncate">😴${(s.sleepMins / 60).toFixed(1)}h</div>`);
+                    }
+                    if (s.suppCount > 0) {
+                        lines.push(`<div class="text-[9px] sm:text-[10px] leading-tight font-semibold text-purple-700 dark:text-purple-300 truncate">💊${s.suppCount}</div>`);
+                    }
+                    if (s.weight) {
+                        lines.push(`<div class="text-[9px] sm:text-[10px] leading-tight font-semibold text-emerald-700 dark:text-emerald-300 truncate">🩺${s.weight}kg</div>`);
+                    }
+                    metricsHtml = `<div class="space-y-0.5 mt-0.5 overflow-hidden">${lines.slice(0, 4).join('')}</div>`;
+                }
+
+                html += `
+                    <button type="button" onclick="selectCalendarDay('${dStr}')" class="${cellClass}">
+                        <div class="flex items-center justify-between w-full">
+                            <span class="text-[11px] font-bold ${isToday ? 'text-amber-600 dark:text-amber-400' : 'text-stone-700 dark:text-stone-200'}">${day}</span>
+                        </div>
+                        ${metricsHtml}
+                    </button>
+                `;
+            }
+            gridEl.innerHTML = html;
+        }
+
+        // --- Summary Period (Daily / Weekly / Monthly) ---
+        function setSummaryPeriod(period) {
+            summaryPeriod = period;
+            renderSummaryCards();
+        }
+
+        function shiftSummaryPeriod(delta) {
+            const [y, m, d] = selectedDate.split('-').map(Number);
+            if (summaryPeriod === 'day') {
+                shiftDate(delta);
+            } else if (summaryPeriod === 'week') {
+                shiftDate(delta * 7);
+            } else if (summaryPeriod === 'month') {
+                const dt = new Date(y, m - 1 + delta, Math.min(d, 28));
+                selectedDate = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+                calendarViewYear = dt.getFullYear();
+                calendarViewMonth = dt.getMonth();
+                renderAll();
+            }
+        }
+
+        function getPeriodRecordsAndLabel() {
+            const [y, m, d] = selectedDate.split('-').map(Number);
+            const base = new Date(y, m - 1, d);
+
+            if (summaryPeriod === 'day') {
+                const recs = appData.records.filter(r => toLocalDateStr(r.time) === selectedDate);
+                return { records: recs, label: selectedDate };
+            }
+
+            if (summaryPeriod === 'week') {
+                // Monday to Sunday week containing selectedDate
+                const dayOfWeek = base.getDay(); // 0=Sun..6=Sat
+                const diffToMon = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+                const start = new Date(y, m - 1, d + diffToMon);
+                const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+                const startStr = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}-${String(start.getDate()).padStart(2, '0')}`;
+                const endStr = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, '0')}-${String(end.getDate()).padStart(2, '0')}`;
+
+                const recs = appData.records.filter(r => {
+                    const ds = toLocalDateStr(r.time);
+                    return ds >= startStr && ds <= endStr;
+                });
+                const shortLabel = `${String(start.getMonth() + 1).padStart(2, '0')}/${String(start.getDate()).padStart(2, '0')} - ${String(end.getMonth() + 1).padStart(2, '0')}/${String(end.getDate()).padStart(2, '0')}`;
+                return { records: recs, label: shortLabel };
+            }
+
+            // Month
+            const monthPrefix = `${y}-${String(m).padStart(2, '0')}`;
+            const recs = appData.records.filter(r => toLocalDateStr(r.time).startsWith(monthPrefix));
+            return { records: recs, label: monthPrefix };
+        }
+
+        // --- Rendering Header, Summary & Timeline ---
+        function renderAll() {
+            renderHeader();
+            const picker = document.getElementById('date-picker');
+            if (picker) picker.value = selectedDate;
+
+            const todayBtn = document.getElementById('btn-today');
+            if (todayBtn) todayBtn.classList.toggle('hidden', selectedDate === getTodayStr());
+
+            if (isCalendarOpen) renderCalendar();
+            renderSummaryCards();
+            renderTimeline();
+        }
+
+        function renderHeader() {
+            const nameEl = document.getElementById('header-baby-name');
+            const ageEl = document.getElementById('header-baby-age');
+            if (nameEl) nameEl.textContent = appData.profile.name || 'New Baby';
+            if (!ageEl) return;
+
+            const dobStr = appData.profile.dob;
+            if (!dobStr) {
+                ageEl.textContent = t('tapToSetDob');
+                return;
+            }
+
+            const [by, bm, bd] = dobStr.split('-').map(Number);
+            const dob = new Date(by, bm - 1, bd);
+            const now = new Date();
+            const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+            const totalDays = Math.max(0, Math.floor((today - dob) / (1000 * 60 * 60 * 24)));
+
+            const fmt = (appData.uiSettings && appData.uiSettings.ageFormat) || 'ymd';
+
+            // Exact calendar years, months, days calculation
+            let years = today.getFullYear() - dob.getFullYear();
+            let months = today.getMonth() - dob.getMonth();
+            let days = today.getDate() - dob.getDate();
+            if (days < 0) {
+                months--;
+                const prevMonthDays = new Date(today.getFullYear(), today.getMonth(), 0).getDate();
+                days += prevMonthDays;
+            }
+            if (months < 0) {
+                years--;
+                months += 12;
+            }
+            years = Math.max(0, years);
+            months = Math.max(0, months);
+            days = Math.max(0, days);
+
+            const totalMonths = years * 12 + months;
+            const totalWeeks = Math.floor(totalDays / 7);
+            const remWeekDays = totalDays % 7;
+
+            let ageStr = '';
+            if (currentLang === 'zh-HK') {
+                if (fmt === 'days') {
+                    ageStr = `${totalDays} 日`;
+                } else if (fmt === 'wd') {
+                    ageStr = `${totalWeeks} 週 ${remWeekDays} 日 (${totalDays} 日)`;
+                } else if (fmt === 'md') {
+                    ageStr = `${totalMonths} 個月 ${days} 日 (${totalDays} 日)`;
+                } else {
+                    ageStr = years > 0
+                        ? `${years} 歲 ${months} 個月 ${days} 日 (${totalDays} 日)`
+                        : `${months} 個月 ${days} 日 (${totalDays} 日)`;
+                }
+            } else if (currentLang === 'zh-CN') {
+                if (fmt === 'days') {
+                    ageStr = `${totalDays} 天`;
+                } else if (fmt === 'wd') {
+                    ageStr = `${totalWeeks} 周 ${remWeekDays} 天 (${totalDays} 天)`;
+                } else if (fmt === 'md') {
+                    ageStr = `${totalMonths} 个月 ${days} 天 (${totalDays} 天)`;
+                } else {
+                    ageStr = years > 0
+                        ? `${years} 岁 ${months} 个月 ${days} 天 (${totalDays} 天)`
+                        : `${months} 个月 ${days} 天 (${totalDays} 天)`;
+                }
+            } else {
+                if (fmt === 'days') {
+                    ageStr = `${totalDays} days`;
+                } else if (fmt === 'wd') {
+                    ageStr = `${totalWeeks}w ${remWeekDays}d (${totalDays} days)`;
+                } else if (fmt === 'md') {
+                    ageStr = `${totalMonths}m ${days}d (${totalDays} days)`;
+                } else {
+                    ageStr = years > 0
+                        ? `${years}y ${months}m ${days}d (${totalDays} days)`
+                        : `${months}m ${days}d (${totalDays} days)`;
+                }
+            }
+            ageEl.textContent = ageStr;
+        }
+
+        function renderSummaryCards() {
+            ['day', 'week', 'month'].forEach(p => {
+                const btn = document.getElementById(`period-btn-${p}`);
+                if (!btn) return;
+                if (p === summaryPeriod) {
+                    btn.className = 'period-btn px-3 py-1.5 rounded-lg text-xs font-bold transition bg-white dark:bg-stone-900 text-amber-600 dark:text-amber-400 shadow-xs';
+                } else {
+                    btn.className = 'period-btn px-3 py-1.5 rounded-lg text-xs font-bold transition text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200';
+                }
+            });
+
+            const { records, label } = getPeriodRecordsAndLabel();
+            const rangeEl = document.getElementById('summary-period-range');
+            if (rangeEl) rangeEl.textContent = label;
+
+            // Feed
+            const feeds = records.filter(r => r.category === 'feed');
+            const totalMl = feeds.reduce((sum, r) => sum + (Number(r.amount) || 0), 0);
+            document.getElementById('stat-feed-total').textContent = `${totalMl} ml`;
+            document.getElementById('stat-feed-sub').textContent = t('feedsCount', { n: feeds.length });
+
+            // Diaper
+            const diapers = records.filter(r => r.category === 'diaper');
+            const wetCount = diapers.filter(r => r.diaperType === 'Wet' || r.diaperType === 'Both').length;
+            const dirtyCount = diapers.filter(r => r.diaperType === 'Dirty' || r.diaperType === 'Both').length;
+            document.getElementById('stat-diaper-total').textContent = `${diapers.length}`;
+            document.getElementById('stat-diaper-sub').textContent = t('wetDirtySub', { w: wetCount, d: dirtyCount });
+
+            // Sleep
+            const sleeps = records.filter(r => r.category === 'sleep');
+            const totalSleepMins = sleeps.reduce((sum, r) => sum + (Number(r.duration) || 0), 0);
+            const hrs = Math.floor(totalSleepMins / 60);
+            const mins = totalSleepMins % 60;
+            document.getElementById('stat-sleep-total').textContent = `${hrs}h ${mins}m`;
+            document.getElementById('stat-sleep-sub').textContent = t('napsCount', { n: sleeps.length });
+
+            // Supplement
+            const supps = records.filter(r => r.category === 'supplement');
+            document.getElementById('stat-supp-total').textContent = `${supps.length}`;
+            document.getElementById('stat-supp-sub').textContent = supps.length > 0
+                ? t('dosesCount', { n: supps.length })
+                : t('noDoses');
+
+            // Growth (Latest weight on or before selectedDate)
+            const growthRecs = appData.records
+                .filter(r => r.category === 'growth' && r.weight && toLocalDateStr(r.time) <= selectedDate)
+                .sort((a, b) => new Date(b.time) - new Date(a.time));
+            const latestWeightRec = growthRecs[0];
+            document.getElementById('stat-growth-total').textContent = latestWeightRec ? `${latestWeightRec.weight} kg` : '— kg';
+            document.getElementById('stat-growth-sub').textContent = latestWeightRec
+                ? toLocalDateStr(latestWeightRec.time)
+                : t('latestRecord');
+        }
+
+        function setFilter(filter) {
+            currentFilter = filter;
+            document.querySelectorAll('.filter-chip').forEach(btn => {
+                const f = btn.getAttribute('data-filter');
+                if (f === filter) {
+                    btn.className = 'filter-chip px-3 py-1.5 rounded-xl text-xs font-semibold bg-stone-800 text-white dark:bg-stone-100 dark:text-stone-900 transition shrink-0';
+                } else {
+                    btn.className = 'filter-chip px-3 py-1.5 rounded-xl text-xs font-semibold bg-white dark:bg-stone-900 text-stone-600 dark:text-stone-300 border border-stone-200 dark:border-stone-800 transition shrink-0';
+                }
+            });
+            renderTimeline();
+        }
+
+        function renderTimeline() {
+            const listEl = document.getElementById('timeline-list');
+            if (!listEl) return;
+
+            let dayRecords = appData.records
+                .filter(r => toLocalDateStr(r.time) === selectedDate)
+                .sort((a, b) => new Date(b.time) - new Date(a.time));
+
+            if (currentFilter !== 'all') {
+                dayRecords = dayRecords.filter(r => r.category === currentFilter);
+            }
+
+            if (dayRecords.length === 0) {
+                listEl.innerHTML = `
+                    <div class="bg-white dark:bg-stone-900 rounded-3xl p-8 text-center border border-stone-200/70 dark:border-stone-800">
+                        <div class="text-3xl mb-2">🌙</div>
+                        <div class="font-bold text-sm text-stone-700 dark:text-stone-200">${t('emptyTimelineTitle')}</div>
+                        <div class="text-xs text-stone-400 mt-1">${t('emptyTimelineSub')}</div>
+                    </div>
+                `;
+                return;
+            }
+
+            listEl.innerHTML = dayRecords.map(r => {
+                let icon = '📝';
+                let badgeBg = 'bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-200';
+                let title = '';
+                let detail = '';
+
+                if (r.category === 'feed') {
+                    icon = '🍼';
+                    badgeBg = 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300';
+                    title = translateFeedType(r.feedType || 'Formula');
+                    const parts = [];
+                    if (r.amount) parts.push(`${r.amount} ml`);
+                    if (r.duration) parts.push(`${r.duration} min`);
+                    detail = parts.join(' · ');
+                } else if (r.category === 'diaper') {
+                    icon = '🧷';
+                    badgeBg = 'bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300';
+                    title = translateDiaperType(r.diaperType || 'Wet');
+                } else if (r.category === 'sleep') {
+                    icon = '😴';
+                    badgeBg = 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300';
+                    title = t('catSleep');
+                    const mins = Number(r.duration) || 0;
+                    const h = Math.floor(mins / 60);
+                    const m = mins % 60;
+                    detail = h > 0 ? `${h}h ${m}m` : `${m} min`;
+                } else if (r.category === 'supplement') {
+                    icon = '💊';
+                    badgeBg = 'bg-purple-100 dark:bg-purple-950/60 text-purple-700 dark:text-purple-300';
+                    title = translateSuppType(r.suppName || 'Vitamin D3');
+                    detail = r.suppDose || '';
+                } else if (r.category === 'growth') {
+                    icon = '🩺';
+                    badgeBg = 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300';
+                    title = t('catGrowth');
+                    const parts = [];
+                    if (r.weight) parts.push(`${r.weight} kg`);
+                    if (r.height) parts.push(`${r.height} cm`);
+                    if (r.temp) parts.push(`${r.temp} °C`);
+                    detail = parts.join(' · ');
+                }
+
+                return `
+                    <div class="bg-white dark:bg-stone-900 rounded-2xl p-3.5 border border-stone-200/70 dark:border-stone-800 shadow-xs flex items-center justify-between gap-3 animate-fade-in">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div class="w-10 h-10 rounded-2xl ${badgeBg} flex items-center justify-center text-lg shrink-0">
+                                ${icon}
+                            </div>
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="font-bold text-sm truncate">${escapeHtml(title)}</span>
+                                    ${detail ? `<span class="text-xs font-extrabold text-amber-600 dark:text-amber-400">${escapeHtml(detail)}</span>` : ''}
+                                </div>
+                                ${r.notes ? `<p class="text-xs text-stone-500 dark:text-stone-400 truncate mt-0.5">${escapeHtml(r.notes)}</p>` : ''}
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <span class="text-xs font-bold text-stone-400 mr-1">${formatTime(r.time)}</span>
+                            <button onclick="editRecord('${r.id}')" aria-label="Edit" class="p-1.5 rounded-lg hover:bg-stone-100 dark:hover:bg-stone-800 text-stone-400 hover:text-stone-700 dark:hover:text-stone-200 transition">✏️</button>
+                            <button onclick="deleteRecord('${r.id}')" aria-label="Delete" class="p-1.5 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 text-stone-400 hover:text-red-600 transition">🗑️</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function translateFeedType(ft) {
+            const map = {
+                'Breastmilk': t('feedBreastmilk'),
+                'Formula': t('feedFormula'),
+                'Nurse Left': t('feedNurseL'),
+                'Nurse Right': t('feedNurseR'),
+                'Nurse Both': t('feedNurseBoth'),
+                'Solids': t('feedSolids')
+            };
+            return map[ft] || ft;
+        }
+
+        function translateDiaperType(dt) {
+            const map = {
+                'Wet': t('diaperWet'),
+                'Dirty': t('diaperDirty'),
+                'Both': t('diaperBoth')
+            };
+            return map[dt] || dt;
+        }
+
+        function translateSuppType(st) {
+            const map = {
+                'Vitamin D3': t('suppVitD'),
+                'Vitamin A+D': t('suppVitAD'),
+                'Probiotics': t('suppProbiotics'),
+                'DHA': t('suppDHA'),
+                'Iron': t('suppIron'),
+                'Calcium': t('suppCalcium'),
+                'Other': t('suppOther')
+            };
+            return map[st] || st;
+        }
+
+        function escapeHtml(str) {
+            return String(str || '').replace(/[&<>"']/g, m => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[m]));
+        }
+
+        // --- Single Entry Form Interactions ---
+        function selectEntryCategory(cat) {
+            document.getElementById('entry-category').value = cat;
+            document.querySelectorAll('.entry-tab').forEach(btn => {
+                btn.className = 'entry-tab py-2 px-1 rounded-xl text-xs sm:text-sm font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 text-stone-500 dark:text-stone-400 hover:text-stone-800 dark:hover:text-stone-200';
+            });
+            const activeTab = document.getElementById(`tab-${cat}`);
+            if (activeTab) {
+                activeTab.className = 'entry-tab py-2 px-1 rounded-xl text-xs sm:text-sm font-bold transition flex flex-col sm:flex-row items-center justify-center gap-1 bg-white dark:bg-stone-900 text-amber-600 dark:text-amber-400 shadow-xs';
+            }
+
+            ['feed', 'diaper', 'sleep', 'supplement', 'growth'].forEach(c => {
+                const panel = document.getElementById(`fields-${c}`);
+                if (panel) panel.classList.toggle('hidden', c !== cat);
+            });
+        }
+
+        function selectFeedType(type) {
+            selectedFeedType = type;
+            document.querySelectorAll('.feed-type-btn').forEach(btn => {
+                const isSelected = btn.getAttribute('data-feed') === type;
+                btn.className = isSelected
+                    ? 'feed-type-btn py-2 px-2 rounded-xl border border-amber-500 bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 text-xs font-bold transition'
+                    : 'feed-type-btn py-2 px-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-800 text-stone-600 dark:text-stone-300 text-xs font-semibold transition';
+                const ft = btn.getAttribute('data-feed');
+                if (appData.uiSettings && !appData.uiSettings.enabledFeedTypes.includes(ft)) {
+                    btn.classList.add('hidden');
+                }
+            });
+        }
+
+        function adjustAmount(delta) {
+            const input = document.getElementById('feed-amount');
+            const cur = Number(input.value) || 0;
+            input.value = Math.max(0, cur + delta);
+        }
+
+        function setAmount(val) {
+            document.getElementById('feed-amount').value = val;
+        }
+
+        function selectDiaperType(type) {
+            selectedDiaperType = type;
+            document.querySelectorAll('.diaper-type-btn').forEach(btn => {
+                const isSelected = btn.getAttribute('data-diaper') === type;
+                btn.className = isSelected
+                    ? 'diaper-type-btn py-3 px-2 rounded-xl border border-sky-500 bg-sky-50 dark:bg-sky-950/50 text-sky-800 dark:text-sky-200 text-xs font-bold transition flex flex-col items-center gap-1'
+                    : 'diaper-type-btn py-3 px-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-800 text-stone-600 dark:text-stone-300 text-xs font-bold transition flex flex-col items-center gap-1';
+            });
+        }
+
+        function selectSupplementType(type) {
+            selectedSuppType = type;
+            document.getElementById('supp-name').value = type === 'Other' ? '' : type;
+            document.querySelectorAll('.supp-type-btn').forEach(btn => {
+                const isSelected = btn.getAttribute('data-supp') === type;
+                btn.className = isSelected
+                    ? 'supp-type-btn py-2 px-2 rounded-xl border border-purple-500 bg-purple-50 dark:bg-purple-950/50 text-purple-800 dark:text-purple-200 text-xs font-bold transition'
+                    : 'supp-type-btn py-2 px-2 rounded-xl border border-stone-200 dark:border-stone-700 bg-stone-50 dark:bg-stone-800 text-stone-600 dark:text-stone-300 text-xs font-semibold transition';
+                const st = btn.getAttribute('data-supp');
+                if (appData.uiSettings && !appData.uiSettings.enabledSuppTypes.includes(st)) {
+                    btn.classList.add('hidden');
+                }
+            });
+        }
+
+        function setSuppDose(val) {
+            document.getElementById('supp-dose').value = val;
+        }
+
+        function recalcSleepDuration() {
+            const startVal = document.getElementById('sleep-start').value;
+            const endVal = document.getElementById('sleep-end').value;
+            if (startVal && endVal) {
+                const diffMins = Math.round((new Date(endVal) - new Date(startVal)) / 60000);
+                if (diffMins > 0) {
+                    document.getElementById('sleep-duration').value = diffMins;
+                }
+            }
+        }
+
+        function setEntryTimeNow() {
+            const nowStr = toDateTimeLocalInput(new Date());
+            const entryTime = document.getElementById('entry-time');
+            if (entryTime) entryTime.value = nowStr;
+        }
+
+        function appendNoteTag(tag) {
+            const input = document.getElementById('entry-notes');
+            const cur = input.value.trim();
+            input.value = cur ? `${cur}, ${tag}` : tag;
+        }
+
+        function saveRecord(event) {
+            event.preventDefault();
+            const id = document.getElementById('entry-id').value;
+            const category = document.getElementById('entry-category').value;
+            const timeInput = document.getElementById('entry-time').value;
+            const notes = document.getElementById('entry-notes').value.trim();
+
+            const record = {
+                id: id || `rec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                category,
+                time: timeInput ? new Date(timeInput).toISOString() : new Date().toISOString(),
+                notes
+            };
+
+            if (category === 'feed') {
+                record.feedType = selectedFeedType;
+                record.amount = Number(document.getElementById('feed-amount').value) || 0;
+                record.duration = Number(document.getElementById('feed-duration').value) || 0;
+            } else if (category === 'diaper') {
+                record.diaperType = selectedDiaperType;
+            } else if (category === 'sleep') {
+                const startVal = document.getElementById('sleep-start').value;
+                const endVal = document.getElementById('sleep-end').value;
+                let dur = Number(document.getElementById('sleep-duration').value) || 0;
+                if (startVal && endVal) {
+                    const diff = Math.round((new Date(endVal) - new Date(startVal)) / 60000);
+                    if (diff > 0) dur = diff;
+                    record.time = new Date(startVal).toISOString();
+                }
+                record.duration = dur;
+            } else if (category === 'supplement') {
+                record.suppName = document.getElementById('supp-name').value.trim() || selectedSuppType;
+                record.suppDose = document.getElementById('supp-dose').value.trim();
+            } else if (category === 'growth') {
+                const w = parseFloat(document.getElementById('growth-weight').value);
+                const h = parseFloat(document.getElementById('growth-height').value);
+                const temp = parseFloat(document.getElementById('growth-temp').value);
+                if (!isNaN(w)) record.weight = w;
+                if (!isNaN(h)) record.height = h;
+                if (!isNaN(temp)) record.temp = temp;
+            }
+
+            if (id) {
+                const idx = appData.records.findIndex(r => r.id === id);
+                if (idx !== -1) appData.records[idx] = record;
+                showToast(t('updatedToast'));
+            } else {
+                appData.records.push(record);
+                showToast(t('savedToast'));
+            }
+
+            selectedDate = toLocalDateStr(record.time);
+            saveLocalState();
+            resetEntryForm();
+            renderAll();
+            pushToCloudIfConfigured();
+        }
+
+        function editRecord(id) {
+            const r = appData.records.find(item => item.id === id);
+            if (!r) return;
+
+            if (isBatchMode) toggleBatchMode();
+
+            document.getElementById('entry-id').value = r.id;
+            selectEntryCategory(r.category);
+            document.getElementById('entry-time').value = toDateTimeLocalInput(new Date(r.time));
+            document.getElementById('entry-notes').value = r.notes || '';
+
+            if (r.category === 'feed') {
+                selectFeedType(r.feedType || 'Formula');
+                document.getElementById('feed-amount').value = r.amount || '';
+                document.getElementById('feed-duration').value = r.duration || '';
+            } else if (r.category === 'diaper') {
+                selectDiaperType(r.diaperType || 'Wet');
+            } else if (r.category === 'sleep') {
+                document.getElementById('sleep-start').value = '';
+                document.getElementById('sleep-end').value = '';
+                document.getElementById('sleep-duration').value = r.duration || '';
+            } else if (r.category === 'supplement') {
+                selectSupplementType(ALL_SUPP_TYPES.includes(r.suppName) ? r.suppName : 'Other');
+                document.getElementById('supp-name').value = r.suppName || '';
+                document.getElementById('supp-dose').value = r.suppDose || '';
+            } else if (r.category === 'growth') {
+                document.getElementById('growth-weight').value = r.weight || '';
+                document.getElementById('growth-height').value = r.height || '';
+                document.getElementById('growth-temp').value = r.temp || '';
+            }
+
+            document.getElementById('entry-panel-title').textContent = t('editEntryTitle');
+            document.getElementById('save-entry-btn').querySelector('span').textContent = t('updateRecordBtn');
+            document.getElementById('cancel-edit-btn').classList.remove('hidden');
+            document.getElementById('entry-panel').scrollIntoView({ behavior: 'smooth' });
+        }
+
+        function resetEntryForm() {
+            document.getElementById('entry-id').value = '';
+            document.getElementById('entry-notes').value = '';
+            document.getElementById('feed-amount').value = '';
+            document.getElementById('feed-duration').value = '';
+            document.getElementById('sleep-start').value = '';
+            document.getElementById('sleep-end').value = '';
+            document.getElementById('sleep-duration').value = '';
+            document.getElementById('supp-dose').value = '';
+            document.getElementById('growth-weight').value = '';
+            document.getElementById('growth-height').value = '';
+            document.getElementById('growth-temp').value = '';
+            setEntryTimeNow();
+
+            document.getElementById('entry-panel-title').textContent = t('newEntryTitle');
+            document.getElementById('save-entry-btn').querySelector('span').textContent = t('saveRecordBtn');
+            document.getElementById('cancel-edit-btn').classList.add('hidden');
+        }
+
+        // --- Batch Input Mode ---
+        function toggleBatchMode() {
+            isBatchMode = !isBatchMode;
+            const batchPanel = document.getElementById('batch-entry-panel');
+            const singleWrapper = document.getElementById('single-entry-wrapper');
+            if (batchPanel) batchPanel.classList.toggle('hidden', !isBatchMode);
+            if (singleWrapper) singleWrapper.classList.toggle('hidden', isBatchMode);
+
+            if (isBatchMode) {
+                const baseDateInput = document.getElementById('batch-base-date');
+                if (baseDateInput && !baseDateInput.value) {
+                    baseDateInput.value = selectedDate;
+                }
+                if (batchRows.length === 0) {
+                    addBatchRow('feed');
+                    addBatchRow('diaper');
+                }
+            }
+            updateBatchToggleUI();
+        }
+
+        function updateBatchToggleUI() {
+            const labelEl = document.getElementById('toggle-batch-label');
+            if (labelEl) {
+                labelEl.textContent = isBatchMode ? t('singleModeBtn') : t('batchModeBtn');
+            }
+            const saveBtnText = document.getElementById('batch-save-btn-text');
+            if (saveBtnText) {
+                saveBtnText.textContent = t('batchSaveAllBtn', { n: batchRows.length });
+            }
+        }
+
+        function syncBatchRowDates(newDate) {
+            if (!newDate) return;
+            batchRows.forEach(row => {
+                row.date = newDate;
+            });
+            renderBatchRows();
+        }
+
+        function addBatchRow(category = 'feed') {
+            const baseDate = document.getElementById('batch-base-date')?.value || selectedDate;
+            let nextTime = '08:00';
+            if (batchRows.length > 0) {
+                const prevTime = batchRows[batchRows.length - 1].time || '08:00';
+                const [hh, mm] = prevTime.split(':').map(Number);
+                const nextH = (hh + 2) % 24;
+                nextTime = `${String(nextH).padStart(2, '0')}:${String(mm || 0).padStart(2, '0')}`;
+            }
+
+            batchRows.push({
+                uid: `br-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                category,
+                date: baseDate,
+                time: nextTime,
+                feedType: 'Formula',
+                amount: '',
+                diaperType: 'Wet',
+                duration: '',
+                suppName: 'Vitamin D3',
+                suppDose: '1 drop',
+                weight: '',
+                notes: ''
+            });
+            renderBatchRows();
+        }
+
+        function removeBatchRow(uid) {
+            batchRows = batchRows.filter(r => r.uid !== uid);
+            renderBatchRows();
+        }
+
+        function clearBatchRows() {
+            batchRows = [];
+            renderBatchRows();
+        }
+
+        function updateBatchRowField(uid, field, value) {
+            const row = batchRows.find(r => r.uid === uid);
+            if (!row) return;
+            row[field] = value;
+            if (field === 'category') {
+                renderBatchRows();
+            }
+        }
+
+        function renderBatchRows() {
+            const container = document.getElementById('batch-rows-list');
+            if (!container) return;
+            updateBatchToggleUI();
+
+            if (batchRows.length === 0) {
+                container.innerHTML = `<div class="text-center py-6 text-xs text-stone-400">Tap + 🍼 / + 🧷 / + 😴 above to add rows.</div>`;
+                return;
+            }
+
+            container.innerHTML = batchRows.map((row, idx) => {
+                let detailInputs = '';
+                if (row.category === 'feed') {
+                    detailInputs = `
+                        <select onchange="updateBatchRowField('${row.uid}', 'feedType', this.value)" class="px-2 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-semibold">
+                            ${ALL_FEED_TYPES.map(ft => `<option value="${ft}" ${row.feedType === ft ? 'selected' : ''}>${translateFeedType(ft)}</option>`).join('')}
+                        </select>
+                        <input type="number" value="${escapeHtml(row.amount)}" placeholder="ml" oninput="updateBatchRowField('${row.uid}', 'amount', this.value)"
+                            class="w-20 px-2 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
+                    `;
+                } else if (row.category === 'diaper') {
+                    detailInputs = `
+                        <select onchange="updateBatchRowField('${row.uid}', 'diaperType', this.value)" class="px-2 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-semibold">
+                            <option value="Wet" ${row.diaperType === 'Wet' ? 'selected' : ''}>${t('diaperWet')}</option>
+                            <option value="Dirty" ${row.diaperType === 'Dirty' ? 'selected' : ''}>${t('diaperDirty')}</option>
+                            <option value="Both" ${row.diaperType === 'Both' ? 'selected' : ''}>${t('diaperBoth')}</option>
+                        </select>
+                    `;
+                } else if (row.category === 'sleep') {
+                    detailInputs = `
+                        <input type="number" value="${escapeHtml(row.duration)}" placeholder="mins" oninput="updateBatchRowField('${row.uid}', 'duration', this.value)"
+                            class="w-24 px-2 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
+                    `;
+                } else if (row.category === 'supplement') {
+                    detailInputs = `
+                        <select onchange="updateBatchRowField('${row.uid}', 'suppName', this.value)" class="px-2 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-semibold">
+                            ${ALL_SUPP_TYPES.map(st => `<option value="${st}" ${row.suppName === st ? 'selected' : ''}>${translateSuppType(st)}</option>`).join('')}
+                        </select>
+                        <input type="text" value="${escapeHtml(row.suppDose)}" placeholder="dose" oninput="updateBatchRowField('${row.uid}', 'suppDose', this.value)"
+                            class="w-20 px-2 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-semibold">
+                    `;
+                } else if (row.category === 'growth') {
+                    detailInputs = `
+                        <input type="number" step="0.01" value="${escapeHtml(row.weight)}" placeholder="kg" oninput="updateBatchRowField('${row.uid}', 'weight', this.value)"
+                            class="w-20 px-2 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
+                    `;
+                }
+
+                return `
+                    <div class="p-2.5 rounded-2xl bg-stone-50 dark:bg-stone-800/80 border border-stone-200/80 dark:border-stone-700 flex flex-wrap items-center gap-1.5">
+                        <span class="text-[11px] font-bold text-stone-400 w-5">#${idx + 1}</span>
+                        <input type="date" value="${row.date}" onchange="updateBatchRowField('${row.uid}', 'date', this.value)"
+                            class="px-2 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-medium">
+                        <input type="time" value="${row.time}" onchange="updateBatchRowField('${row.uid}', 'time', this.value)"
+                            class="px-2 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
+                        <select onchange="updateBatchRowField('${row.uid}', 'category', this.value)" class="px-2 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs font-bold">
+                            <option value="feed" ${row.category === 'feed' ? 'selected' : ''}>🍼 ${t('catFeed')}</option>
+                            <option value="diaper" ${row.category === 'diaper' ? 'selected' : ''}>🧷 ${t('catDiaper')}</option>
+                            <option value="sleep" ${row.category === 'sleep' ? 'selected' : ''}>😴 ${t('catSleep')}</option>
+                            <option value="supplement" ${row.category === 'supplement' ? 'selected' : ''}>💊 ${t('catSupplement')}</option>
+                            <option value="growth" ${row.category === 'growth' ? 'selected' : ''}>🩺 ${t('catGrowth')}</option>
+                        </select>
+                        ${detailInputs}
+                        <input type="text" value="${escapeHtml(row.notes)}" placeholder="${t('notesLabel')}" oninput="updateBatchRowField('${row.uid}', 'notes', this.value)"
+                            class="flex-1 min-w-[100px] px-2 py-1.5 rounded-lg bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-700 text-xs">
+                        <button type="button" onclick="removeBatchRow('${row.uid}')" class="p-1.5 rounded-lg text-stone-400 hover:text-red-500 transition">✕</button>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function saveBatchRecords() {
+            if (batchRows.length === 0) return;
+            let savedCount = 0;
+
+            batchRows.forEach((row, idx) => {
+                const dt = new Date(`${row.date}T${row.time || '08:00'}`);
+                const rec = {
+                    id: `rec-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+                    category: row.category,
+                    time: isNaN(dt.getTime()) ? new Date().toISOString() : dt.toISOString(),
+                    notes: (row.notes || '').trim()
+                };
+
+                if (row.category === 'feed') {
+                    rec.feedType = row.feedType || 'Formula';
+                    rec.amount = Number(row.amount) || 0;
+                } else if (row.category === 'diaper') {
+                    rec.diaperType = row.diaperType || 'Wet';
+                } else if (row.category === 'sleep') {
+                    rec.duration = Number(row.duration) || 0;
+                } else if (row.category === 'supplement') {
+                    rec.suppName = row.suppName || 'Vitamin D3';
+                    rec.suppDose = row.suppDose || '';
+                } else if (row.category === 'growth') {
+                    const w = parseFloat(row.weight);
+                    if (!isNaN(w)) rec.weight = w;
+                }
+
+                appData.records.push(rec);
+                savedCount++;
+            });
+
+            if (batchRows[0]?.date) {
+                selectedDate = batchRows[0].date;
+            }
+
+            saveLocalState();
+            clearBatchRows();
+            renderAll();
+            showToast(t('batchSavedToast', { n: savedCount }));
+            pushToCloudIfConfigured();
+        }
+
+        // --- Modals & Baby Profile ---
+        function openModal(id) {
+            const el = document.getElementById(id);
+            if (!el) return;
+            if (id === 'settings-modal') populateSettingsModal();
+            if (id === 'profile-modal') {
+                document.getElementById('profile-name').value = appData.profile.name || 'New Baby';
+                document.getElementById('profile-dob').value = appData.profile.dob || '';
+            }
+            if (id === 'sync-modal') {
+                selectSyncProvider(syncConfig.provider || 'local');
+            }
+            el.classList.remove('hidden');
+        }
+
+        function closeModal(id) {
+            const el = document.getElementById(id);
+            if (el) el.classList.add('hidden');
+        }
+
+        function saveBabyProfile(event) {
+            event.preventDefault();
+            appData.profile.name = document.getElementById('profile-name').value.trim() || 'New Baby';
+            appData.profile.dob = document.getElementById('profile-dob').value || '';
+            saveLocalState();
+            renderHeader();
+            closeModal('profile-modal');
+            showToast(t('savedToast'));
+            pushToCloudIfConfigured();
+        }
+
+        // --- Cloud Sync (GitHub Gist & Firebase RTDB) ---
+        let syncConfig = {
+            provider: 'local',
+            gistToken: '',
+            gistId: '',
+            fbUrl: '',
+            fbRoom: ''
+        };
+
+        function loadSyncConfig() {
+            try {
+                const raw = localStorage.getItem(STORAGE_KEY_SYNC);
+                if (raw) {
+                    syncConfig = { ...syncConfig, ...JSON.parse(raw) };
+                }
+            } catch (e) {
+                console.error('Failed to load sync config:', e);
+            }
+            const gt = document.getElementById('gist-token');
+            const gi = document.getElementById('gist-id');
+            const fu = document.getElementById('fb-url');
+            const fr = document.getElementById('fb-room');
+            if (gt) gt.value = syncConfig.gistToken || '';
+            if (gi) gi.value = syncConfig.gistId || '';
+            if (fu) fu.value = syncConfig.fbUrl || '';
+            if (fr) fr.value = syncConfig.fbRoom || '';
+            updateSyncStatusBadge();
+        }
+
+        function selectSyncProvider(provider) {
+            ['local', 'gist', 'firebase'].forEach(p => {
+                const tab = document.getElementById(`sync-tab-${p}`);
+                const panel = document.getElementById(`sync-panel-${p}`);
+                if (tab) {
+                    tab.className = p === provider
+                        ? 'sync-provider-tab py-2 rounded-xl text-xs font-bold transition bg-white dark:bg-stone-900 text-amber-600 dark:text-amber-400 shadow-xs'
+                        : 'sync-provider-tab py-2 rounded-xl text-xs font-bold transition text-stone-500 dark:text-stone-400';
+                }
+                if (panel) panel.classList.toggle('hidden', p !== provider);
+            });
+        }
+
+        function updateSyncStatusBadge(state = 'ok') {
+            const dot = document.getElementById('sync-dot');
+            const label = document.getElementById('sync-label');
+            if (!dot || !label) return;
+
+            if (syncConfig.provider === 'gist' && syncConfig.gistToken && syncConfig.gistId) {
+                label.textContent = 'Gist';
+                dot.className = `w-2 h-2 rounded-full ${state === 'err' ? 'bg-red-500' : 'bg-emerald-500'}`;
+            } else if (syncConfig.provider === 'firebase' && syncConfig.fbUrl && syncConfig.fbRoom) {
+                label.textContent = 'Cloud';
+                dot.className = `w-2 h-2 rounded-full ${state === 'err' ? 'bg-red-500' : 'bg-emerald-500'}`;
+            } else {
+                label.textContent = 'Local';
+                dot.className = 'w-2 h-2 rounded-full bg-stone-400';
+            }
+        }
+
+        function getGitHubHeaders(token) {
+            const clean = (token || '').trim();
+            const authPrefix = clean.startsWith('github_pat_') ? 'Bearer' : 'token';
+            return {
+                'Authorization': `${authPrefix} ${clean}`,
+                'Accept': 'application/vnd.github+json',
+                'Content-Type': 'application/json'
+            };
+        }
+
+        function showGistFeedback(msg, isError = false) {
+            const el = document.getElementById('gist-test-result');
+            if (!el) return;
+            el.textContent = msg;
+            el.className = `text-xs mt-1.5 font-semibold p-2 rounded-xl ${isError
+                ? 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900'
+                : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-900'}`;
+            el.classList.remove('hidden');
+        }
+
+        async function testGitHubGistConnection() {
+            const token = document.getElementById('gist-token').value.trim();
+            if (!token) {
+                showGistFeedback('Please enter a GitHub Personal Access Token first.', true);
+                return;
+            }
+            showGistFeedback('Testing GitHub token...', false);
+            try {
+                const res = await fetch('https://api.github.com/gists?per_page=20', {
+                    headers: getGitHubHeaders(token)
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const gists = await res.json();
+                const existing = gists.find(g => g.files && g.files['littlesteps-data.json']);
+                if (existing && !document.getElementById('gist-id').value.trim()) {
+                    document.getElementById('gist-id').value = existing.id;
+                    showGistFeedback(`Token valid! Found existing Gist ID: ${existing.id}`, false);
+                } else {
+                    showGistFeedback('Token valid! Ready to create or sync Gist.', false);
+                }
+            } catch (err) {
+                showGistFeedback(`Connection failed: ${err.message}`, true);
+            }
+        }
+
+        async function createNewSyncGist() {
+            const token = document.getElementById('gist-token').value.trim();
+            if (!token) {
+                showGistFeedback('Please paste your GitHub Personal Access Token first.', true);
+                return;
+            }
+            showGistFeedback('Creating private Gist...', false);
+            try {
+                const res = await fetch('https://api.github.com/gists', {
+                    method: 'POST',
+                    headers: getGitHubHeaders(token),
+                    body: JSON.stringify({
+                        description: 'LittleSteps Baby Tracker Sync Data',
+                        public: false,
+                        files: {
+                            'littlesteps-data.json': {
+                                content: JSON.stringify(appData, null, 2)
+                            }
+                        }
+                    })
+                });
+                if (!res.ok) {
+                    const errBody = await res.json().catch(() => ({}));
+                    throw new Error(errBody.message || `HTTP ${res.status}`);
+                }
+                const data = await res.json();
+                const gistInput = document.getElementById('gist-id');
+                if (gistInput) {
+                    gistInput.value = data.id;
+                    gistInput.classList.add('ring-2', 'ring-emerald-500');
+                }
+                syncConfig.provider = 'gist';
+                syncConfig.gistToken = token;
+                syncConfig.gistId = data.id;
+                localStorage.setItem(STORAGE_KEY_SYNC, JSON.stringify(syncConfig));
+                selectSyncProvider('gist');
+                updateSyncStatusBadge('ok');
+                showGistFeedback(`Created & connected! Gist ID: ${data.id}`, false);
+            } catch (err) {
+                showGistFeedback(`Failed to create Gist: ${err.message}`, true);
+            }
+        }
+
+        async function saveSyncConfig(provider) {
+            syncConfig.provider = provider;
+            if (provider === 'gist') {
+                syncConfig.gistToken = document.getElementById('gist-token').value.trim();
+                syncConfig.gistId = document.getElementById('gist-id').value.trim();
+            } else if (provider === 'firebase') {
+                syncConfig.fbUrl = document.getElementById('fb-url').value.trim().replace(/\/+$/, '');
+                syncConfig.fbRoom = document.getElementById('fb-room').value.trim();
+            }
+            localStorage.setItem(STORAGE_KEY_SYNC, JSON.stringify(syncConfig));
+            updateSyncStatusBadge('ok');
+            await manualCloudSync();
+        }
+
+        async function manualCloudSync() {
+            if (!isCloudSyncEnabled()) {
+                showToast('Please enter sync credentials first.');
+                return;
+            }
+            await pullFromCloudIfConfigured();
+            await pushToCloudIfConfigured();
+            showToast('Cloud sync complete!');
+        }
+
         async function pullFromCloudIfConfigured() {
             try {
                 if (syncConfig.provider === 'gist' && syncConfig.gistToken && syncConfig.gistId) {
                     const res = await fetch(`https://api.github.com/gists/${syncConfig.gistId}`, {
-                        headers: getGitHubHeaders(syncConfig.gistToken)
+                        headers: getGitHubHeaders(syncConfig.gistToken),
+                        cache: 'no-store'
                     });
-                    if (res.ok) {
-                        const gist = await res.json();
-                        const file = gist.files && gist.files['littlesteps-data.json'];
-                        if (file && file.content) {
-                            mergeRemoteData(JSON.parse(file.content));
-                            renderAll();
-                        }
+                    if (!res.ok) throw new Error(`Gist pull HTTP ${res.status}`);
+                    const data = await res.json();
+                    const file = data.files && data.files['littlesteps-data.json'];
+                    if (file && file.content) {
+                        mergeRemoteData(JSON.parse(file.content));
+                        renderAll();
                     }
+                    updateSyncStatusBadge('ok');
                 } else if (syncConfig.provider === 'firebase' && syncConfig.fbUrl && syncConfig.fbRoom) {
-                    const res = await fetch(`${syncConfig.fbUrl}/rooms/${encodeURIComponent(syncConfig.fbRoom)}.json`);
-                    if (res.ok) {
-                        const remote = await res.json();
-                        if (remote) {
-                            mergeRemoteData(remote);
-                            renderAll();
-                        }
+                    const res = await fetch(`${syncConfig.fbUrl}/rooms/${encodeURIComponent(syncConfig.fbRoom)}.json`, {
+                        cache: 'no-store'
+                    });
+                    if (!res.ok) throw new Error(`Firebase pull HTTP ${res.status}`);
+                    const remote = await res.json();
+                    if (remote) {
+                        mergeRemoteData(remote);
+                        renderAll();
                     }
+                    updateSyncStatusBadge('ok');
                 }
-            } catch (e) {
-                console.warn('Background cloud pull failed:', e);
+            } catch (err) {
+                console.warn('Cloud pull error:', err);
+                updateSyncStatusBadge('err');
             }
         }
 
         async function pushToCloudIfConfigured() {
             try {
                 if (syncConfig.provider === 'gist' && syncConfig.gistToken && syncConfig.gistId) {
-                    await fetch(`https://api.github.com/gists/${syncConfig.gistId}`, {
+                    const res = await fetch(`https://api.github.com/gists/${syncConfig.gistId}`, {
                         method: 'PATCH',
                         headers: getGitHubHeaders(syncConfig.gistToken),
                         body: JSON.stringify({
@@ -3136,44 +2878,216 @@
                             }
                         })
                     });
+                    if (!res.ok) throw new Error(`Gist push HTTP ${res.status}`);
+                    updateSyncStatusBadge('ok');
                 } else if (syncConfig.provider === 'firebase' && syncConfig.fbUrl && syncConfig.fbRoom) {
-                    await fetch(`${syncConfig.fbUrl}/rooms/${encodeURIComponent(syncConfig.fbRoom)}.json`, {
+                    const res = await fetch(`${syncConfig.fbUrl}/rooms/${encodeURIComponent(syncConfig.fbRoom)}.json`, {
                         method: 'PUT',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(appData)
                     });
+                    if (!res.ok) throw new Error(`Firebase push HTTP ${res.status}`);
+                    updateSyncStatusBadge('ok');
                 }
-            } catch (e) {
-                console.warn('Cloud push failed:', e);
+            } catch (err) {
+                console.warn('Cloud push error:', err);
+                updateSyncStatusBadge('err');
             }
         }
 
-        async function manualCloudSync() {
-            showToast('Syncing...');
-            await pullFromCloudIfConfigured();
-            await pushToCloudIfConfigured();
-            showToast('Sync complete!');
+        // --- Excel Import & Export (SheetJS) ---
+        function downloadExcelTemplate() {
+            if (typeof XLSX === 'undefined') {
+                showToast('Excel library still loading...');
+                return;
+            }
+            const sampleRows = [
+                { Time: `${getTodayStr()} 08:00`, Category: 'feed', Type: 'Formula', Amount_ml: 120, Duration_min: 15, Dose: '', Weight_kg: '', Notes: 'Burped well' },
+                { Time: `${getTodayStr()} 09:30`, Category: 'diaper', Type: 'Wet', Amount_ml: '', Duration_min: '', Dose: '', Weight_kg: '', Notes: '' },
+                { Time: `${getTodayStr()} 10:00`, Category: 'sleep', Type: '', Amount_ml: '', Duration_min: 90, Dose: '', Weight_kg: '', Notes: 'Morning nap' },
+                { Time: `${getTodayStr()} 12:00`, Category: 'supplement', Type: 'Vitamin D3', Amount_ml: '', Duration_min: '', Dose: '1 drop', Weight_kg: '', Notes: '' }
+            ];
+            const ws = XLSX.utils.json_to_sheet(sampleRows);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'Records');
+            XLSX.writeFile(wb, 'LittleSteps_Template.xlsx');
         }
 
-        // --- Utilities ---
-        function escapeHtml(str) {
-            return String(str || '')
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;');
+        function handleExcelFileSelect(event) {
+            const file = event.target.files && event.target.files[0];
+            if (!file || typeof XLSX === 'undefined') return;
+
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    const wb = XLSX.read(e.target.result, { type: 'array', cellDates: true });
+                    const sheet = wb.Sheets[wb.SheetNames[0]];
+                    const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+                    pendingExcelRecords = rows.map((row, idx) => mapExcelRowToRecord(row, idx)).filter(Boolean);
+
+                    const previewBox = document.getElementById('excel-preview-box');
+                    const summaryEl = document.getElementById('excel-preview-summary');
+                    if (previewBox && summaryEl) {
+                        summaryEl.textContent = `Parsed ${pendingExcelRecords.length} valid records from "${file.name}".`;
+                        previewBox.classList.remove('hidden');
+                    }
+                } catch (err) {
+                    showToast(`Excel read error: ${err.message}`);
+                }
+            };
+            reader.readAsArrayBuffer(file);
         }
 
-        let toastTimer = null;
+        function mapExcelRowToRecord(row, idx) {
+            const getCol = (keys) => {
+                for (const k of Object.keys(row)) {
+                    const norm = k.trim().toLowerCase();
+                    if (keys.some(target => norm.includes(target))) return row[k];
+                }
+                return '';
+            };
+
+            const rawTime = getCol(['time', 'date', '時間', '时间', '日期']);
+            const rawCat = String(getCol(['category', 'cat', '類別', '类别', '項目', '项目'])).toLowerCase();
+            const rawType = String(getCol(['type', '類型', '类型', '方式', 'name', '名稱', '名称'])).trim();
+            const rawAmt = parseFloat(getCol(['amount', 'ml', '奶量']));
+            const rawDur = parseFloat(getCol(['duration', 'min', '時長', '时长', '分鐘', '分钟']));
+            const rawDose = String(getCol(['dose', 'dosage', '劑量', '剂量', '份量'])).trim();
+            const rawWeight = parseFloat(getCol(['weight', 'kg', '體重', '体重']));
+            const rawNotes = String(getCol(['note', 'remark', '備註', '备注'])).trim();
+
+            let parsedDate = rawTime instanceof Date ? rawTime : new Date(rawTime);
+            if (isNaN(parsedDate.getTime())) parsedDate = new Date();
+
+            let category = 'feed';
+            if (rawCat.includes('diaper') || rawCat.includes('片') || rawCat.includes('尿')) category = 'diaper';
+            else if (rawCat.includes('sleep') || rawCat.includes('睡') || rawCat.includes('瞓')) category = 'sleep';
+            else if (rawCat.includes('supp') || rawCat.includes('營養') || rawCat.includes('补充') || rawCat.includes('維他命') || rawCat.includes('维生素')) category = 'supplement';
+            else if (rawCat.includes('growth') || rawCat.includes('health') || rawCat.includes('成長') || rawCat.includes('成长') || !isNaN(rawWeight)) category = 'growth';
+
+            const rec = {
+                id: `xl-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+                category,
+                time: parsedDate.toISOString(),
+                notes: rawNotes
+            };
+
+            if (category === 'feed') {
+                rec.feedType = rawType || 'Formula';
+                rec.amount = !isNaN(rawAmt) ? rawAmt : 0;
+                rec.duration = !isNaN(rawDur) ? rawDur : 0;
+            } else if (category === 'diaper') {
+                rec.diaperType = rawType || 'Wet';
+            } else if (category === 'sleep') {
+                rec.duration = !isNaN(rawDur) ? rawDur : 0;
+            } else if (category === 'supplement') {
+                rec.suppName = rawType || 'Vitamin D3';
+                rec.suppDose = rawDose || '';
+            } else if (category === 'growth') {
+                if (!isNaN(rawWeight)) rec.weight = rawWeight;
+            }
+            return rec;
+        }
+
+        function confirmExcelImport(mode) {
+            if (pendingExcelRecords.length === 0) return;
+            if (mode === 'replace') {
+                appData.records = [...pendingExcelRecords];
+            } else {
+                const existingSigs = new Set(appData.records.map(r => `${r.category}|${r.time}|${r.amount || r.duration || r.diaperType || r.suppName || ''}`));
+                pendingExcelRecords.forEach(r => {
+                    const sig = `${r.category}|${r.time}|${r.amount || r.duration || r.diaperType || r.suppName || ''}`;
+                    if (!existingSigs.has(sig)) {
+                        appData.records.push(r);
+                        existingSigs.add(sig);
+                    }
+                });
+            }
+            pendingExcelRecords = [];
+            document.getElementById('excel-preview-box').classList.add('hidden');
+            document.getElementById('excel-file-input').value = '';
+            saveLocalState();
+            renderAll();
+            closeModal('sync-modal');
+            showToast('Excel records imported!');
+            pushToCloudIfConfigured();
+        }
+
+        function exportExcel() {
+            if (typeof XLSX === 'undefined') {
+                showToast('Excel library unavailable');
+                return;
+            }
+            const rows = appData.records
+                .slice()
+                .sort((a, b) => new Date(b.time) - new Date(a.time))
+                .map(r => ({
+                    Time: `${toLocalDateStr(r.time)} ${formatTime(r.time)}`,
+                    Category: r.category,
+                    Type: r.feedType || r.diaperType || r.suppName || '',
+                    Amount_ml: r.amount || '',
+                    Duration_min: r.duration || '',
+                    Dose: r.suppDose || '',
+                    Weight_kg: r.weight || '',
+                    Height_cm: r.height || '',
+                    Temp_C: r.temp || '',
+                    Notes: r.notes || ''
+                }));
+            const ws = XLSX.utils.json_to_sheet(rows);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'BabyRecords');
+            XLSX.writeFile(wb, `${appData.profile.name || 'Baby'}_Records_${getTodayStr()}.xlsx`);
+        }
+
+        function exportJSON() {
+            const blob = new Blob([JSON.stringify(appData, null, 2)], { type: 'application/json' });
+            triggerDownload(blob, `${appData.profile.name || 'Baby'}_Backup_${getTodayStr()}.json`);
+        }
+
+        function exportCSV() {
+            const headers = ['Time', 'Category', 'Type', 'Amount_ml', 'Duration_min', 'Dose', 'Weight_kg', 'Notes'];
+            const lines = [headers.join(',')];
+            appData.records.forEach(r => {
+                const vals = [
+                    `${toLocalDateStr(r.time)} ${formatTime(r.time)}`,
+                    r.category,
+                    r.feedType || r.diaperType || r.suppName || '',
+                    r.amount || '',
+                    r.duration || '',
+                    r.suppDose || '',
+                    r.weight || '',
+                    `"${String(r.notes || '').replace(/"/g, '""')}"`
+                ];
+                lines.push(vals.join(','));
+            });
+            const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+            triggerDownload(blob, `${appData.profile.name || 'Baby'}_Records_${getTodayStr()}.csv`);
+        }
+
+        function triggerDownload(blob, filename) {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+        }
+
+        // --- Toast Helper ---
+        let toastTimeout = null;
         function showToast(msg) {
-            const toast = document.getElementById('toast');
+            const el = document.getElementById('toast');
             const msgEl = document.getElementById('toast-msg');
-            if (!toast || !msgEl) return;
+            if (!el || !msgEl) return;
             msgEl.textContent = msg;
-            toast.classList.remove('opacity-0', 'translate-y-2');
-            clearTimeout(toastTimer);
-            toastTimer = setTimeout(() => {
-                toast.classList.add('opacity-0', 'translate-y-2');
+            el.classList.remove('opacity-0', 'translate-y-2');
+            el.classList.add('opacity-100', 'translate-y-0');
+            if (toastTimeout) clearTimeout(toastTimeout);
+            toastTimeout = setTimeout(() => {
+                el.classList.add('opacity-0', 'translate-y-2');
+                el.classList.remove('opacity-100', 'translate-y-0');
             }, 2400);
         }
     </script>
